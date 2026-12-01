@@ -1248,6 +1248,19 @@ local function RefreshNodes()
             -- Darkened a little, so the rows stand out from it.
             page.artShade = page.frame:CreateTexture(nil, "BACKGROUND", nil, 3)
             page.artShade:SetAllPoints(box)
+            -- All three professions' pictures are also held by an invisible 1px texture each, so
+            -- the game keeps them loaded: otherwise a picture can be dropped while another tab is
+            -- open and come back blank for a moment when its tab is picked again (Mining's did).
+            for _, name in ipairs({ "Herbalism", "Mining", "Fishing" }) do
+                local keep = C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("Profession-background-card-" .. name)
+                if keep and keep.file then
+                    local tex = page.frame:CreateTexture(nil, "BACKGROUND", nil, 1)
+                    tex:SetTexture(keep.file)
+                    tex:SetSize(1, 1)
+                    tex:SetPoint("TOPLEFT", box, "TOPLEFT")
+                    tex:SetAlpha(0)
+                end
+            end
             -- (fractions of the picture's height: where its upper part ends, just above the
             -- illustration, and the paper strip from just above that point that is repeated)
             local SPLIT, STRIP = 0.35, 0.10
@@ -1334,7 +1347,7 @@ local function RefreshNodes()
         -- Fish pools have no skill level: the schools come first (in this order when sorted by
         -- level), then the floating pools (debris and wreckage, recorded ones too).
         local SCHOOL = { firefin_snapper_school = 1, oily_blackmouth_school = 2, sagefish_school = 3,
-            greater_sagefish_school = 4 }
+            greater_sagefish_school = 4, stonescale_eel_swarm = 5 }
         local function Floating(node) return node.kind == "fish" and node.name:find("Floating") ~= nil end
         if db.sort == "name" then
             table.sort(list, function(a, b)
@@ -3756,7 +3769,7 @@ local function BuildSettingsPage(columnA, columnB)
         small_thorium_vein = "thorium", rich_thorium_vein = "thorium", heavy_thorium_vein = "thorium",
         small_obsidian_chunk = "obsidian", large_obsidian_chunk = "obsidian",
         sagefish_school = "sagefish", greater_sagefish_school = "sagefish",
-        floating_debris = "floating", floating_wreckage = "floating", pool_floating_debris_wreckage = "floating",
+        floating_debris = "floating", floating_wreckage = "floating",
     }
     -- Ores and fish pools are laid out by hand: ores with the usual progression down the left and
     -- the extras down the right; pools with the schools left and the floating ones right.
@@ -3769,8 +3782,9 @@ local function BuildSettingsPage(columnA, columnB)
             "incendicite_mineral_vein", "lesser_bloodstone_deposit", "greater_moonstone_formation",
             "small_obsidian_chunk", "large_obsidian_chunk" },
     }, {
-        left = { "firefin_snapper_school", "oily_blackmouth_school", "sagefish_school", "greater_sagefish_school" },
-        right = { "floating_debris", "floating_wreckage", "pool_floating_debris_wreckage" },
+        left = { "firefin_snapper_school", "oily_blackmouth_school", "sagefish_school", "greater_sagefish_school",
+            "stonescale_eel_swarm" },
+        right = { "floating_debris", "floating_wreckage" },
     } }) do
         for side, keys in pairs(layout) do
             for rank, key in ipairs(keys) do PLACE[key] = { side, rank } end
@@ -6502,9 +6516,11 @@ end
 
 -- The nearby node style picker ---------------------------------------------------------------
 -- Offered once, after the first launch note's Okay (and any time with /fn style): how a node in
--- range looks on the minimap. Circle and Dot put the marker back to its defaults with that shape
--- on and the other off (Circle keeps both borders, Dot only its own). Custom mix keeps the settings as they are and
--- opens them beside the picker. A choice shows on the minimap straight away.
+-- range looks on the minimap. Circle and Dot put the marker's shape back to its defaults: Circle
+-- the circle alone, Dot the dot with its border. Neither touches the color (Settings > Look &
+-- Feel > Nearby > Color), which stays the player's own. Picking nothing leaves a new install on
+-- Circle, the defaults. Custom mix keeps the settings as they are and opens them beside the
+-- picker. A choice shows on the minimap straight away.
 
 local MARKER_KEYS = { "dotOn", "dotColorMode", "dotColor", "dotSize", "dotEdgeOn", "dotEdgeColorMode",
     "dotEdgeColor", "dotEdgeRadius", "dotEdgeWidth", "circleOn", "circleColorMode", "circleColor",
@@ -6516,12 +6532,17 @@ local function CopyValue(v)
     return { v[1], v[2], v[3], v[4] }
 end
 
--- The marker settings of the Circle or Dot style.
+-- The circle's and dot's color: the player's own, kept as it is by either style.
+local COLOR_KEYS = { dotColorMode = true, dotColor = true, circleColorMode = true, circleColor = true }
+
+-- The marker settings of the Circle or Dot style (with the color as it is now).
 local function StyleValues(shape)
     local s = {}
-    for _, key in ipairs(MARKER_KEYS) do s[key] = CopyValue(FN.defaults[key]) end
-    s.dotOn, s.circleOn = shape == "dot", shape == "circle"
-    s.dotEdgeOn, s.circleEdgeOn = true, shape == "circle"
+    for _, key in ipairs(MARKER_KEYS) do
+        s[key] = CopyValue(COLOR_KEYS[key] and FN.db[key] or FN.defaults[key])
+    end
+    s.circleOn, s.circleEdgeOn = shape == "circle", false
+    s.dotOn, s.dotEdgeOn = shape == "dot", shape == "dot"
     return s
 end
 
@@ -6556,17 +6577,24 @@ local PREVIEW = 76    -- each choice's sample of map
 local CHOICE_W = 92
 local STYLES = { { "circle", "Circle" }, { "dot", "Dot" }, { "custom", "Custom mix" } }
 
--- The profession color the samples are drawn in: the first one the character has.
-local function SampleColor()
-    for _, kind in ipairs(FN.kinds) do
-        if FN:GetSkill(kind) then return FN.db.colors[kind] end
+-- The colors the samples are drawn in: the first profession the character has, its color and
+-- one of its node types' (for the Node type color).
+local SAMPLE_NODE = { herb = "peacebloom", ore = "copper_vein", fish = "sagefish_school" }
+local function SampleColors()
+    local kind = FN.kinds[1]
+    for _, k in ipairs(FN.kinds) do
+        if FN:GetSkill(k) then
+            kind = k
+            break
+        end
     end
-    return FN.db.colors[FN.kinds[1]]
+    return FN.db.colors[kind], FN:NodeColor({ key = SAMPLE_NODE[kind], kind = kind })
 end
 
 local function DrawSample(choice)
     local values = choice.key ~= "custom" and StyleValues(choice.key) or nil
-    FN:DrawMarker(choice.sample, SampleColor(), values)
+    local color, nodeColor = SampleColors()
+    FN:DrawMarker(choice.sample, color, values, nodeColor)
     local room = PREVIEW - 8
     local whole = math.max(choice.sample:GetWidth(), 1)
     choice.sample:SetScale(math.max(math.min(2, room / whole), 0.5))

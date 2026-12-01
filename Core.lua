@@ -65,27 +65,29 @@ FN.defaults = {
     },
     -- Marker for a node inside the tracking range, up to four parts drawn together (bottom to
     -- top): the circle's border, the circle, the dot and the dot's border. Each part is on or
-    -- off, takes the profession's color or its own ("prof" / "custom"), and has its own size.
-    -- Ring radii are from the center to the middle of the line.
-    -- A new install starts on the circle (see the style picker, Options.lua).
+    -- off, takes a color ("prof" the profession's, "difficulty" by your skill, "node" the node
+    -- type's own or "custom" its own), and has its own size. Ring radii are from the center to
+    -- the middle of the line.
+    -- A new install starts on the Circle style (see the style picker, Options.lua): the circle
+    -- alone, in each node type's own color.
     dotOn = false,
-    dotColorMode = "prof",
+    dotColorMode = "node",
     dotColor = { 1, 1, 1 },
     dotSize = 4,
-    dotEdgeOn = true,
+    dotEdgeOn = false,
     dotEdgeColorMode = "custom",
     dotEdgeColor = { 0, 0, 0, 0.63 },
     dotEdgeRadius = 2.5, -- just outside the size 4 dot: a 1 wide ring from 2 to 3
     dotEdgeWidth = 1,
     circleOn = true,
-    circleColorMode = "prof",
+    circleColorMode = "node",
     circleColor = { 0, 0, 0 },
-    circleRadius = 5,
+    circleRadius = 5.75,
     circleWidth = 1,
-    circleEdgeOn = true,
+    circleEdgeOn = false,
     circleEdgeColorMode = "custom",
     circleEdgeColor = { 0, 0, 0, 0.63 },
-    circleEdgeRadius = 6,
+    circleEdgeRadius = 6.25,
     circleEdgeWidth = 1,
     -- How nodes look on the world map: "normal" (icons), "dot" (small colored dots) or "dynamic"
     -- (dots zoomed out, growing into icons as the map is zoomed in). Two picks are kept, one for
@@ -142,14 +144,14 @@ for key, h in pairs({
     black_lotus = "ffffff", demonsage = "d93641", marefoil = "c630e0",
     copper_vein = "c16f1d", chunk_of_amber = "ed9745", large_chunk_of_amber = "ffa24a", tin_vein = "a7b2b0",
     incendicite_mineral_vein = "c7502b", silver_vein = "e3e7ef", lesser_bloodstone_deposit = "8b2e2e",
-    iron_deposit = "616871", cold_iron_deposit = "495171", gold_vein = "f0c820", mithril_deposit = "d7edc3",
+    iron_deposit = "828b97", cold_iron_deposit = "495171", gold_vein = "f0c820", mithril_deposit = "d7edc3",
     fools_gold_vein = "ad9145", truesilver_deposit = "a9ebef", dark_iron_deposit = "4a484b",
     small_thorium_vein = "54d99f", starsilver_vein = "c5efed", greater_moonstone_formation = "d0c8f0",
     rich_thorium_vein = "13ffa5", heavy_thorium_vein = "0a8154", small_obsidian_chunk = "6c38c0",
     large_obsidian_chunk = "7b20b0",
     firefin_snapper_school = "c98241", oily_blackmouth_school = "5a496f", sagefish_school = "6778d8",
-    greater_sagefish_school = "8563d8", floating_debris = "ffca00", floating_wreckage = "ffca00",
-    pool_floating_debris_wreckage = "ffca00", -- (recorded in game, not bundled yet)
+    greater_sagefish_school = "8563d8", stonescale_eel_swarm = "3fb59a", floating_debris = "ffca00",
+    floating_wreckage = "ffca00",
 }) do FN.NODE_COLORS[key] = Hex(h) end
 
 local db
@@ -173,14 +175,15 @@ end
 
 FN.byKey = {}
 for _, node in ipairs(FN.nodes) do
-    node.icon = MEDIA .. node.icon
+    -- The addon's own pictures by their name in Icons; a game icon (Interface\Icons\...) as it is.
+    if not node.icon:find("^Interface") then node.icon = MEDIA .. node.icon end
     FN.byKey[node.key] = node
 end
 
 -- Node types added in an update (herbs found since, like Marefoil) come ticked for a character
 -- that already gathers that kind (has any of its types ticked); a new character starts empty
 -- as before. ForeverNodesCharDB.known holds every type the character has had the chance to tick.
-local ADDED_LATER = { marefoil = true, greater_sagefish_school = true } -- types that came after the list was first remembered
+local ADDED_LATER = { marefoil = true, greater_sagefish_school = true, stonescale_eel_swarm = true } -- types that came after the list was first remembered
 function FN:TickNewNodes()
     local char = ForeverNodesCharDB
     if not char then return end
@@ -1189,6 +1192,41 @@ local function InitDB()
     db.worldModePicked = nil -- briefly used while testing: the mode followed OpenMap until picked
     db.worldDots, db.worldDynamic = nil, nil
     db.worldDynMin, db.worldDynMax, db.worldDynSwitch = nil, nil, nil -- dynamic mode's sizes are fixed now
+    -- One-time (1.5.7): the default Circle became the circle alone, in each node type's own
+    -- color. A nearby marker still exactly on the old default Circle (1.5.0 to 1.5.6) moves to
+    -- the new one; one the player changed, or on Dot or a custom mix, stays as it is.
+    if not db.circleDefault157 then
+        local OLD_CIRCLE = {
+            dotOn = false, dotColorMode = "prof", dotColor = { 1, 1, 1 }, dotSize = 4,
+            dotEdgeOn = true, dotEdgeColorMode = "custom", dotEdgeColor = { 0, 0, 0, 0.63 },
+            dotEdgeRadius = 2.5, dotEdgeWidth = 1,
+            circleOn = true, circleColorMode = "prof", circleColor = { 0, 0, 0 }, circleRadius = 5,
+            circleWidth = 1, circleEdgeOn = true, circleEdgeColorMode = "custom",
+            circleEdgeColor = { 0, 0, 0, 0.63 }, circleEdgeRadius = 6, circleEdgeWidth = 1,
+        }
+        local function Same(a, b)
+            if type(a) ~= type(b) then return false end
+            if type(a) ~= "table" then
+                return type(a) == "number" and math.abs(a - b) < 0.001 or a == b
+            end
+            for i = 1, 4 do
+                local x, y = a[i], b[i]
+                if (x == nil) ~= (y == nil) or (x and math.abs(x - y) >= 0.003) then return false end
+            end
+            return true
+        end
+        local untouched = db.markerParts
+        for key, old in pairs(OLD_CIRCLE) do
+            if not Same(db[key], old) then untouched = false end
+        end
+        if untouched then
+            for key in pairs(OLD_CIRCLE) do
+                local value = FN.defaults[key]
+                db[key] = type(value) == "table" and { value[1], value[2], value[3], value[4] } or value
+            end
+        end
+        db.circleDefault157 = true
+    end
     for key, value in pairs(FN.defaults) do
         if key ~= "colors" and key ~= "icons" and type(db[key]) ~= type(value) then
             db[key] = type(value) == "table" and { value[1], value[2], value[3], value[4] } or value
@@ -1391,11 +1429,11 @@ end)
 -- What's new in this version: a second line under the login one, very short and set in a few
 -- spaces so it stands apart from the next addon's line. Shown at the first login
 -- after it changes (a new version or new words), and with /fn version.
-local WHATS_NEW = "Settings revamp, new color options + hotfix"
+local WHATS_NEW = "Stonescale Eel Swarm, new spots, new Circle + fixes"
 local WHATS_NEW_LOOK = 5 -- (raise it when the line's look changes, so it shows again)
 
 function FN:PrintLogin(always)
-    local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or "1.5.6"
+    local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or "1.5.7"
     -- Logo, gold name, ring-gold version, grey "by", white author, a grey dash, gold /fn,
     -- and the button name fading letter by letter from the logo's lime to its cyan.
     -- The hint names the quickest way in that this player has on screen.

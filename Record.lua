@@ -26,6 +26,7 @@ local KNOWN = {
     oily_blackmouth_school = { 180750, 180900, 180682, 180664, 180582 },
     sagefish_school = { 180656, 180663 },
     greater_sagefish_school = { 180684 },
+    stonescale_eel_swarm = { 180712 },
     floating_debris = { 180655 },
     floating_wreckage = { 180685, 180662, 180901, 180751 },
 }
@@ -37,7 +38,6 @@ end
 -- Pool types the game has but the bundled data has no locations for.
 local NAMES = {
     [180658] = "School of Deviate Fish",
-    [180712] = "Stonescale Eel Swarm",
     [180753] = "Patch of Elemental Water",
     [180248] = "School of Tastyfish",
     [180184] = "School of Fish",
@@ -60,12 +60,27 @@ local function IsSecret(value)
     return issecretvalue ~= nil and issecretvalue(value)
 end
 
--- The last world object the cursor was over.
-local hoveredName, hoveredAt
+-- Whether the cursor is over the game world itself (a herb, vein or pool), not over a window,
+-- the minimap or an addon's panel. A tooltip shown over the world names the object pointed
+-- at; one over a window may be a label in a list (like Forever Fishing's nearby pools).
+local function MouseOverWorld()
+    if GetMouseFoci then
+        for _, frame in ipairs(GetMouseFoci() or {}) do
+            if frame ~= WorldFrame then return false end
+        end
+        return true
+    end
+    local focus = GetMouseFocus and GetMouseFocus()
+    return focus == nil or focus == WorldFrame
+end
+
+-- The last tooltip title seen, and whether it was over the world (see above).
+local hoveredName, hoveredAt, hoveredInWorld
 local OnTooltipRead -- set further down: remembers the tooltip if it names a pool
 local function NoteHovered(title)
     if title and not IsSecret(title) and title ~= "" then
-        hoveredName, hoveredAt = title, GetTime()
+        -- A world object's tooltip (the game's own, sent only for objects in the world).
+        hoveredName, hoveredAt, hoveredInWorld = title, GetTime(), true
         if OnTooltipRead then OnTooltipRead() end
     end
 end
@@ -83,20 +98,44 @@ local function ReadTooltip()
     local line = GameTooltipTextLeft1
     local text = line and line:GetText()
     if text and not IsSecret(text) and text ~= "" then
-        hoveredName, hoveredAt = text, GetTime()
+        hoveredName, hoveredAt, hoveredInWorld = text, GetTime(), MouseOverWorld()
         if OnTooltipRead then OnTooltipRead() end
     end
 end
 if C_Timer and C_Timer.NewTicker then C_Timer.NewTicker(0.25, ReadTooltip) end
 
--- Pool name -> node key, for every pool type the addon knows.
-local function KeyForName(name)
+-- Other names pools go by in addons' lists (Forever Fishing's nearby pools, for one) -> the
+-- game's own name. "Floating" is either floating pool: which one is told by place (FloatingAt).
+local ALIASES = {
+    ["Floating Debris & Wreckage"] = "Floating",
+    ["Whimsyfin School"] = "School of Whimsyfin",
+    ["Schools of Tastyfish"] = "School of Tastyfish",
+}
+local function GameName(name)
+    if ALIASES[name] then return ALIASES[name] end
+    -- "Deviate Fish School" or "Schools of Deviate Fish" for the game's "School of Deviate Fish".
+    local fish = name:match("^(.-) School$") or name:match("^Schools of (.+)$")
+    if fish then
+        for _, known in pairs(NAMES) do
+            if known == "School of " .. fish then return known end
+        end
+    end
+    return name
+end
+
+-- Pool name -> node key, for every pool type the addon knows ("floating" for either floating
+-- pool). A name the list does not have makes a new type only when it was seen over the world
+-- (`inWorld`): the game's own name for the pool, not a label in some window.
+local function KeyForName(name, inWorld)
+    name = GameName(name)
+    if name == "Floating" then return "floating" end
     for _, node in ipairs(FN.nodes) do
         if node.kind == "fish" and node.name == name then return node.key end
     end
     for id, known in pairs(NAMES) do
         if known == name then return "pool_" .. id end
     end
+    if inWorld == false then return nil end
     for _, word in ipairs(POOL_WORDS) do
         if name:find(word, 1, true) then
             return "pool_" .. name:lower():gsub("[^%a%d]+", "_")
@@ -105,19 +144,50 @@ local function KeyForName(name)
     return nil
 end
 
--- The last *pool* the cursor was over (other tooltips in between do not erase it).
-local poolName, poolAt
+-- Which floating pool is at a place on a map: the one with a known spot close by, else the
+-- only one that map has; nil when it can't be told.
+local function FloatingAt(x, y, mapID)
+    local best, bestD, only, count = nil, math.huge, nil, 0
+    for _, key in ipairs({ "floating_debris", "floating_wreckage" }) do
+        local flat = FN.points[key] and FN.points[key][mapID]
+        if flat and #flat > 0 then
+            count, only = count + 1, key
+            for i = 1, #flat, 2 do
+                local d = (flat[i] - x) ^ 2 + (flat[i + 1] - y) ^ 2
+                if d < bestD then best, bestD = key, d end
+            end
+        end
+    end
+    if bestD < 0.03 ^ 2 then return best end
+    if count == 1 then return only end
+    return nil
+end
+
+-- The last *pool* the cursor was over (other tooltips in between do not erase it): one seen
+-- in the world and one named in a window (an addon's list) are kept apart, since the world's
+-- is the pool itself and the better guess.
+local worldPool, worldPoolAt, listPool, listPoolAt
 local function NotePool()
-    if hoveredName and KeyForName(hoveredName) then poolName, poolAt = hoveredName, hoveredAt end
+    if not (hoveredName and KeyForName(hoveredName, hoveredInWorld)) then return end
+    if hoveredInWorld then
+        worldPool, worldPoolAt = hoveredName, hoveredAt
+    else
+        listPool, listPoolAt = hoveredName, hoveredAt
+    end
 end
 
 OnTooltipRead = NotePool
 
--- The pool the player pointed at recently: key and name, or nil.
+-- The pool the player pointed at recently: key and the game's name for it, or nil.
 local function HoveredPool()
     NotePool()
-    if not (poolName and poolAt) or GetTime() - poolAt > HOVER_WINDOW then return nil end
-    return KeyForName(poolName), poolName
+    local now = GetTime()
+    if worldPool and now - worldPoolAt <= HOVER_WINDOW then
+        return KeyForName(worldPool, true), GameName(worldPool)
+    elseif listPool and now - listPoolAt <= HOVER_WINDOW then
+        return KeyForName(listPool, false), GameName(listPool)
+    end
+    return nil
 end
 
 -- Stand-in pictures for recorded node types the bundled data has no art for.
@@ -141,11 +211,72 @@ local function HasPointNear(flat, x, y)
     return false
 end
 
+-- Names of this addon's own buttons that a gather in combat once took for a node (1.5.6).
+local NOT_NODES = { ["Default color"] = true }
+
+-- Moves recorded spots from one type to another (whose saved spots they join), and its tick.
+local function MoveRecorded(db, key, into, onlyMap, onlyX, onlyY)
+    local from = db.recordedPoints[key]
+    if type(from) ~= "table" then return end
+    db.recordedPoints[into] = db.recordedPoints[into] or {}
+    for mapID, flat in pairs(from) do
+        local list = db.recordedPoints[into][mapID] or {}
+        db.recordedPoints[into][mapID] = list
+        for i = 1, #flat, 2 do
+            if not onlyMap or (mapID == onlyMap and flat[i] == onlyX and flat[i + 1] == onlyY) then
+                list[#list + 1], list[#list + 2] = flat[i], flat[i + 1]
+            end
+        end
+    end
+    if FN.enabled and FN.enabled[key] then FN.enabled[into] = true end
+end
+
+-- Types recorded under a name that was not the node's own (a label from an addon's list, or
+-- this addon's own button) go to the type they really are, or are dropped when that can't be
+-- told. Each spot of "Floating Debris & Wreckage" goes to the floating pool its place has.
+local function FixMisnamed(db)
+    local misnamed = {}
+    for key, info in pairs(db.recordedNodes) do
+        local name = type(info) == "table" and info.name
+        if name and (NOT_NODES[name] or (info.kind == "fish" and GameName(name) ~= name)) then
+            misnamed[#misnamed + 1] = key
+        end
+    end
+    for _, key in ipairs(misnamed) do
+        local info = db.recordedNodes[key]
+        local real = not NOT_NODES[info.name] and GameName(info.name)
+        local keep = false
+        if real and real ~= "Floating" and KeyForName(real) == key then
+            info.name, keep = real, true -- the right type already, only its name was off
+        elseif real == "Floating" then
+            for mapID, flat in pairs(db.recordedPoints[key] or {}) do
+                for i = 1, #flat, 2 do
+                    local into = FloatingAt(flat[i], flat[i + 1], mapID)
+                    if into then MoveRecorded(db, key, into, mapID, flat[i], flat[i + 1]) end
+                end
+            end
+        elseif real then
+            local into = KeyForName(real)
+            if into and into ~= key then
+                if not FN.byKey[into] and not db.recordedNodes[into] then
+                    db.recordedNodes[into] = { name = real, id = tonumber(into:match("^pool_(%d+)$")), kind = "fish" }
+                end
+                MoveRecorded(db, key, into)
+            end
+        end
+        if not keep then
+            if FN.enabled then FN.enabled[key] = nil end
+            db.recordedNodes[key], db.recordedPoints[key] = nil, nil
+        end
+    end
+end
+
 -- Called at login: puts everything recorded in earlier sessions back into the data.
 function FN:LoadRecorded()
     local db = FN.db
     if type(db.recordedNodes) ~= "table" then db.recordedNodes = {} end
     if type(db.recordedPoints) ~= "table" then db.recordedPoints = {} end
+    FixMisnamed(db)
     -- Herbs once taken for pools (picked soon after a fishing cast) are dropped.
     local herbOrOre = FN.gatherKeyByID or {}
     for key, info in pairs(db.recordedNodes) do
@@ -264,6 +395,15 @@ local function RecordPool(key, name, objectID)
         Debug("pool not recorded: the game gave no map position here")
         return
     end
+    if key == "floating" then
+        -- Named as either floating pool (an addon's list): the one this place has.
+        key = FloatingAt(x, y, mapID)
+        if not key then
+            Debug("pool not recorded: Floating Debris or Floating Wreckage, can't tell which here")
+            return
+        end
+        name = FN.byKey[key].name
+    end
     RecordSpot(key, name, objectID, "fish", x, y, mapID)
 end
 
@@ -321,7 +461,8 @@ events:SetScript("OnEvent", function(_, event, unit, _, spellID)
             castAt = GetTime()
             ReadTooltip() -- the pool is often under the cursor at the moment of the cast
             NotePool()
-            Debug("fishing cast seen" .. (poolName and (", last pool pointed at: " .. poolName) or ""))
+            local _, pool = HoveredPool()
+            Debug("fishing cast seen" .. (pool and (", last pool pointed at: " .. pool) or ""))
         end
         return
     end
@@ -443,8 +584,15 @@ local function StartGather(kind)
         return
     end
     local name, id = InteractTarget()
-    if not name and hoveredName and hoveredAt and GetTime() - hoveredAt < 10 then name = hoveredName end
-    gather = { kind = kind, at = GetTime(), x = x, y = y, mapID = mapID, name = name, id = id }
+    -- When the game hides the node's own name (as in combat), the last tooltip's. One seen over
+    -- the world is the node's own; one over a window (a button, an addon's list) is only trusted
+    -- to pick a type the list already has (see FinishGather).
+    local fromTooltip = false
+    if not name and hoveredName and hoveredAt and GetTime() - hoveredAt < 10 then
+        name, fromTooltip = hoveredName, not hoveredInWorld
+    end
+    gather = { kind = kind, at = GetTime(), x = x, y = y, mapID = mapID, name = name, id = id,
+        fromTooltip = fromTooltip, combat = InCombatLockdown and InCombatLockdown() or false }
     Debug(("%s gather seen%s"):format(kind, name and (": " .. name) or ""))
 end
 
@@ -454,13 +602,17 @@ local function FinishGather()
     local id = LootObject() or g.id
     local key = (id and gatherKeyByID[id]) or GatherKeyForName(g.name, g.kind)
     if not key then
-        if not (id or g.name) then
-            Debug("gather not recorded: could not tell which node it was")
+        -- A herb or ore the list does not have: a new type, named from the game if possible. Never
+        -- from a tooltip's name (it may not be the node's, like a settings button's "Default
+        -- color" during a gather in combat): without the node's own name or ID it is not recorded.
+        local name = not g.fromTooltip and g.name or nil
+        if not (id or name) then
+            Debug("gather not recorded: could not tell which node it was" .. (g.combat and " (in combat)" or ""))
             return
         end
-        -- A herb or ore the list does not have: a new type, named from the game if possible.
-        key = id and ("gather_" .. id) or ("gather_" .. g.name:lower():gsub("[^%a%d]+", "_"))
+        key = id and ("gather_" .. id) or ("gather_" .. name:lower():gsub("[^%a%d]+", "_"))
         if FN.byKey[key] and FN.byKey[key].kind ~= g.kind then return end
+        g.name = name
     end
     RecordSpot(key, g.name, id, g.kind, g.x, g.y, g.mapID)
 end

@@ -1,3 +1,23 @@
+## 1.5.7
+
+**New**
+
+- Stonescale Eel Swarm is in the Fishing list, with spots along the Stranglethorn, Feralas, Tanaris and Azshara coasts and in Riverglades. Characters that track fishing pools get it ticked.
+
+**Changes**
+
+- More fishing pool spots: Greater Sagefish School in Alterac Mountains and Riverglades, Oily Blackmouth School and Floating Wreckage in Desolace, and Floating Wreckage in Alterac Mountains.
+- Five more Copper Vein spots on Zephras Isle.
+- Picking Circle or Dot in the style picker (/fn style) now only changes the marker's shape and keeps your colors. Its previews show each node type's own color.
+- The default nearby marker is now a thin circle in each node type's own color, with no borders. If yours was still on the old default Circle, it switches to the new one; a marker you changed, or one on Dot or a custom mix, stays as it is. World map dots stay on profession colors.
+- Iron Deposit's default node color is a little lighter.
+
+**Fixes**
+
+- The Mining tab's background picture no longer shows up blank for a moment when switching to it.
+- Gathering in combat no longer records a made-up node type named after whatever tooltip was last shown, and one already recorded that way is removed.
+- Fishing pools are recorded under their real names when another addon lists them by its own label (like Forever Fishing's "Floating Debris & Wreckage"). Spots already recorded under such a label move to the right pool.
+
 ## 1.5.6
 
 **Fixes**
