@@ -411,9 +411,11 @@ function FN:TogglePin(t, kind)
     if FN:PinnedTrainer() == t.name then
         FN:ClearOurPin()
     elseif FN:PinTrainer(t, kind) then
-        -- Show where it went: the open world map turns to the trainer's zone.
+        -- Show where it went: the open world map turns to the trainer's zone. Not with the game's
+        -- Gamepad UI, where a zone change from here would set up the controller's buttons as
+        -- Forever Nodes' (see SetQuestLog, Options.lua): the pin is placed, the map left as it is.
         local map = WorldMapFrame
-        if map and map:IsShown() and map.SetMapID and map:GetMapID() ~= t.mapID then
+        if map and map:IsShown() and map.SetMapID and map:GetMapID() ~= t.mapID and not FN.padUI then
             map:SetMapID(t.mapID)
         end
     end

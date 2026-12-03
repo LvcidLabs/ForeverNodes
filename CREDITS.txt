@@ -24,7 +24,7 @@ Node coordinates (Data.lua) and icons (Icons\)
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
-Libs\HereBeDragons (HereBeDragons-2.0, HereBeDragons-Pins-2.0) by Nevcairiel, BSD license.
+Libs\HereBeDragons (HereBeDragons-2.0) by Nevcairiel, BSD license.
 Libs\LibStub and Libs\CallbackHandler-1.0 from the Ace3 project.
 Libs\LibDataBroker-1.1 (by Tekkub) and Libs\LibDBIcon-1.0 (WoWAce), for the minimap button.
 

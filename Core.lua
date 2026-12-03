@@ -1,7 +1,6 @@
 local ADDON, FN = ...
 
 local HBD = LibStub("HereBeDragons-2.0")
-local Pins = LibStub("HereBeDragons-Pins-2.0")
 
 local floor = math.floor
 
@@ -583,7 +582,8 @@ local function ReleasePin(pin)
     pin:Hide()
     pin:ClearAllPoints()
     pin:SetParent(UIParent)
-    pin.node = nil
+    pin:SetScale(1) -- (world map icons are scaled with the map: see PlaceWorldPins)
+    pin.node, pin.mapX, pin.mapY = nil, nil, nil
     pool[#pool + 1] = pin
 end
 
@@ -906,9 +906,71 @@ local mapPins = {}
 FN.mapPins = mapPins -- for the world map tooltip (Tooltips.lua)
 local mapRefreshQueued = false
 
+-- The icons sit on a layer of our own on the map's canvas (the part of the map that zooms and
+-- pans), not in the game's pin system: the game goes through every one of its pins each time the
+-- map zooms, pans or resizes, which with a few hundred nodes on a map took most of a second on a
+-- quest log toggle and slowed zooming. On the canvas they pan with the map by themselves; on a
+-- zoom or resize only their size and place are set again, the way the game sets its own pins
+-- (same size on screen as before: the game's pin scale, 1 to 1.2 from zoomed out to zoomed in,
+-- times its global pin scale). Works the same under OpenMap, which keeps the game's canvas.
+local layer -- the layer, made on the first map open
+local placed = {} -- what the icons were last placed for: canvas size, scale, zoom, pin scale
+
+local function WorldLayer()
+    local map = WorldMapFrame
+    local canvas = map.GetCanvas and map:GetCanvas()
+    if not canvas then return nil end
+    if not layer then
+        layer = CreateFrame("Frame", nil, canvas)
+        layer:EnableMouse(false)
+    end
+    if layer:GetParent() ~= canvas then layer:SetParent(canvas) end
+    layer:ClearAllPoints()
+    layer:SetAllPoints(canvas)
+    -- Among the map's own pins where they were: the level of the game's area markers. With
+    -- OpenMap's stitched map, above its art, which it draws on the same canvas (two over the
+    -- top of it, as OpenMap lifts other add-ons' canvas frames: a shade sits at the top itself).
+    -- Not changed during a fight (OpenMap keeps the map's levels as they are then too).
+    if not InCombatLockdown() then
+        local levels = map.GetPinFrameLevelsManager and map:GetPinFrameLevelsManager()
+        local ok, level = pcall(function() return levels:GetValidFrameLevel("PIN_FRAME_LEVEL_AREA_POI") end)
+        if not (ok and type(level) == "number") then level = nil end
+        local api = _G.OpenMapAPI
+        local okTop, artTop = pcall(function() return api and api.ArtTopLevel and api.ArtTopLevel() end)
+        if okTop and type(artTop) == "number" then level = math.max(level or 0, artTop + 2) end
+        if level then layer:SetFrameLevel(math.min(level, 9900)) end
+    end
+    return layer
+end
+
+-- Sets every icon's size and place for the canvas as it is now; only when that changed, unless
+-- `force`. True when it did.
+local function PlaceWorldPins(force)
+    local map = WorldMapFrame
+    if not (layer and map and map:IsShown() and #mapPins > 0) then return false end
+    local w, h = layer:GetSize()
+    local scale = map.GetCanvasScale and map:GetCanvasScale() or 1
+    local zoom = map.GetCanvasZoomPercent and map:GetCanvasZoomPercent() or 0
+    local global = map.GetGlobalPinScale and map:GetGlobalPinScale() or 1
+    if not (w and h and w > 0 and scale and scale > 0) then return false end
+    zoom = math.max(0, math.min(1, zoom or 0))
+    if not force and placed.w == w and placed.h == h and placed.scale == scale and placed.zoom == zoom
+        and placed.global == global then
+        return false
+    end
+    placed.w, placed.h, placed.scale, placed.zoom, placed.global = w, h, scale, zoom, global
+    local s = (1 / scale) * (1 + 0.2 * zoom) * (global or 1)
+    for i = 1, #mapPins do
+        local pin = mapPins[i]
+        pin:SetScale(s)
+        pin:ClearAllPoints()
+        pin:SetPoint("CENTER", layer, "TOPLEFT", w * pin.mapX / s, -h * pin.mapY / s)
+    end
+    return true
+end
+
 local function RefreshWorldMapNow()
     mapRefreshQueued = false
-    Pins:RemoveAllWorldMapIcons(ADDON)
     for i = #mapPins, 1, -1 do
         ReleasePin(mapPins[i])
         mapPins[i] = nil
@@ -918,6 +980,8 @@ local function RefreshWorldMapNow()
     if not (db and db.worldmap and WorldMapFrame and WorldMapFrame:IsShown()) then return end
     local mapID = WorldMapFrame:GetMapID()
     if not mapID then return end
+    local into = WorldLayer()
+    if not into then return end
 
     for _, node in ipairs(FN.nodes) do
         -- Same rules as the minimap (pole for pools, tracking for herbs and ore).
@@ -926,12 +990,17 @@ local function RefreshWorldMapNow()
             if flat then
                 for i = 1, #flat, 2 do
                     local pin = AcquirePin(node, "world")
-                    Pins:AddWorldMapIconMap(ADDON, pin, mapID, flat[i], flat[i + 1])
+                    pin.mapX, pin.mapY = flat[i], flat[i + 1]
+                    pin:SetParent(into)
+                    pin:SetFrameLevel(into:GetFrameLevel() + 1)
+                    pin:Show()
                     mapPins[#mapPins + 1] = pin
                 end
             end
         end
     end
+    PlaceWorldPins(true)
+    into:Show()
 end
 
 -- Opening the map fires several events at once; collapse them into one refresh.
@@ -939,6 +1008,13 @@ local function QueueWorldMapRefresh()
     if mapRefreshQueued then return end
     mapRefreshQueued = true
     C_Timer.After(0, RefreshWorldMapNow)
+end
+
+-- Another map: the icons go at once (they belong to the old one), and come back for the new one
+-- with the refresh.
+local function OnWorldMapChanged()
+    if layer then layer:Hide() end
+    QueueWorldMapRefresh()
 end
 
 -- Dynamic mode: node sizes follow the map's zoom, measured as how much ground one unit on screen
@@ -1051,6 +1127,8 @@ local dynamic = CreateFrame("Frame")
 local lastY, lastCount, lastCX, lastCY = nil, -1, nil, nil
 dynamic:SetScript("OnUpdate", function()
     local map = WorldMapFrame
+    -- The icons follow a zoom or resize first (dynamic mode measures them after).
+    if PlaceWorldPins(false) then FN.dynamicDirty = true end
     if not (db and FN:WorldMode() == "dynamic" and db.worldmap and map and map:IsShown() and #mapPins > 0) then
         lastY, lastCount, lastCX = nil, -1, nil
         return
@@ -1379,6 +1457,13 @@ local function PrintPoleInfo()
         :format(tostring(id), tostring(classID), tostring(subClassID), tostring(CheckPole()), pools))
 end
 
+-- The game's Gamepad UI (its controller mode), not just a controller plugged in: with the
+-- regular UI a controller plays fine and the map works as with a mouse.
+local function PadUIOn()
+    return InputUtil and InputUtil.IsGamepadUIEnabled and InputUtil.IsGamepadUIEnabled() and true or false
+end
+local padNoted = false -- the "/reload to match" note, said once
+
 driver:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON then return end
@@ -1390,6 +1475,10 @@ driver:SetScript("OnEvent", function(self, event, arg1)
         -- Whether OpenMap is in use (every add-on has loaded by now, so it can be seen).
         local loaded = C_AddOns and C_AddOns.IsAddOnLoaded or IsAddOnLoaded
         FN.openMapOn = loaded and loaded("OpenMap") or false
+        -- Whether the game's Gamepad UI is on, decided once per session: with it the panel sits
+        -- beside the map and leaves the map's own workings alone (see SetQuestLog, Options.lua).
+        FN.padUI = PadUIOn()
+        pcall(self.RegisterEvent, self, "INPUT_DEVICE_INTERFACE_TRANSITION")
         poleEquipped = CheckPole()
         UpdateTracking()
         UpdateLearned()
@@ -1401,7 +1490,7 @@ driver:SetScript("OnEvent", function(self, event, arg1)
             WorldMapFrame:HookScript("OnShow", QueueWorldMapRefresh)
             WorldMapFrame:HookScript("OnHide", QueueWorldMapRefresh)
             if WorldMapFrame.OnMapChanged then
-                hooksecurefunc(WorldMapFrame, "OnMapChanged", QueueWorldMapRefresh)
+                hooksecurefunc(WorldMapFrame, "OnMapChanged", OnWorldMapChanged)
             end
         end
         FN:SetupButtons()
@@ -1422,6 +1511,14 @@ driver:SetScript("OnEvent", function(self, event, arg1)
         if tracked or profession then FN:Refresh() end
     elseif event == "MINIMAP_UPDATE_TRACKING" then
         if UpdateTracking() and db.onlyTracked then FN:Refresh() end
+    elseif event == "INPUT_DEVICE_INTERFACE_TRANSITION" then
+        -- The Gamepad UI was switched on or off: the panel's docking follows after a reload.
+        local now = PadUIOn()
+        if now ~= FN.padUI and not padNoted then
+            padNoted = true
+            print(FN.CHAT_TAG .. "the Gamepad UI is now " .. (now and "on" or "off")
+                .. ": /reload so the map panel docks to match.")
+        end
     end
 end)
 
@@ -1429,11 +1526,11 @@ end)
 -- What's new in this version: a second line under the login one, very short and set in a few
 -- spaces so it stands apart from the next addon's line. Shown at the first login
 -- after it changes (a new version or new words), and with /fn version.
-local WHATS_NEW = "Stonescale Eel Swarm, new spots, new Circle + fixes"
+local WHATS_NEW = "Gamepad UI Support + Fixes"
 local WHATS_NEW_LOOK = 5 -- (raise it when the line's look changes, so it shows again)
 
 function FN:PrintLogin(always)
-    local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or "1.5.7"
+    local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or "1.5.8"
     -- Logo, gold name, ring-gold version, grey "by", white author, a grey dash, gold /fn,
     -- and the button name fading letter by letter from the logo's lime to its cyan.
     -- The hint names the quickest way in that this player has on screen.
@@ -1461,6 +1558,13 @@ function FN:PrintLogin(always)
         local DOT = "|cff7a6332·|r"
         print("      " .. DOT .. " |cffc8a050New|r " .. DOT .. " " .. GREY .. WHATS_NEW .. "|r")
     end
+end
+
+-- Key Bindings (Bindings.xml): open or close Forever Nodes, as /fn does.
+BINDING_HEADER_FOREVERNODES = "Forever Nodes"
+BINDING_NAME_FOREVERNODES_TOGGLEPANEL = "Open or close the panel"
+function ForeverNodes_TogglePanel()
+    if FN.OpenFromCommand then FN:OpenFromCommand() end
 end
 
 SLASH_FOREVERNODES1 = "/fn"

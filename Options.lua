@@ -219,6 +219,7 @@ local function Scroller(parent)
     sf.child = child
     -- The marker is a slim bar inside a wider, invisible grip that can be dragged.
     local grip = CreateFrame("Button", nil, sf)
+    sf.grip = grip -- (the controller's scroll hint sits on it: Gamepad.lua)
     grip:SetWidth(11)
     grip:SetFrameLevel(sf:GetFrameLevel() + 60) -- (over a settings section's pinned header)
     local thumb = Fill(grip, "OVERLAY", BRONZE[1], BRONZE[2], BRONZE[3], 0.8)
@@ -2245,6 +2246,7 @@ local function BuildTrainers(page)
     end)
     head.sort:SetPoint("TOPRIGHT", head, "TOPRIGHT", -(LIST_BLEED + 4 + 12), -17) -- centered on the rank's line
     head.sort:SetFrameLevel(head:GetFrameLevel() + 3)
+    L.sortToggle = head.sort -- (the controller's cursor goes to it too: FN:PadNavRows)
 
     -- Sort bar: "SORT  Distance  Price  Name  Zone"; the active one is gold with an arrow.
     local cols = CreateFrame("Frame", nil, child)
@@ -2303,6 +2305,7 @@ local function BuildTrainers(page)
     hide:SetScript("OnEnter", function(self) self.fs:SetTextColor(GOLD[1], GOLD[2], GOLD[3]) end)
     hide:SetScript("OnLeave", function(self) self.fs:SetTextColor(0.30, 0.30, 0.30) end)
     hide:SetScript("OnClick", function() L:Close(); if page.header then page.header:Reset() end end)
+    L.hide = hide -- (the controller's cursor goes to it too: FN:PadNavRows)
 
     L.folds, L.collapsed = {}, {}
     function L:NewFold(i)
@@ -5144,6 +5147,12 @@ end
 -- is there, so M still agrees with what is on screen. Handed back when the panel is turned off.
 local function SyncQuestLogSetting()
     if internal or not (GetCV and SetCV) then return end
+    -- The game's Gamepad UI (see SetQuestLog): the panel sits beside the map and leaves the quest
+    -- log, and its setting, to the player.
+    if FN.padUI then
+        ReleaseQuestLogSetting()
+        return
+    end
     local state = State()
     if not (state.open and FN.db.dock) then
         ReleaseQuestLogSetting()
@@ -5162,8 +5171,14 @@ local function ShouldDock()
     return wantPanel and FN.db.dock and map and map:IsShown() and not MapIsFullScreen() or false
 end
 
+-- Never with the game's Gamepad UI on (FN.padUI, decided at login): there the map's own code also
+-- sets up the controller's buttons, and run from here (an addon's code) that is blamed on Forever
+-- Nodes, which leaves the game blocking the controller's UI ("blocked from an action only
+-- available to the Blizzard UI") until a reload. So with it the panel attaches beside the map,
+-- and nothing here opens or closes the quest log or the map, or resizes the map.
 local function SetQuestLog(show)
     local map = WorldMapFrame
+    if FN.padUI then return end
     if not map.QuestLog or QuestLogShown() == show then return end
     -- Not in combat: what the map does next would count as ours, and part of it is not allowed then.
     if InCombatLockdown() then return end
@@ -5187,11 +5202,12 @@ end
 local covering = false
 local function Cover(on)
     local log = WorldMapFrame and WorldMapFrame.QuestLog
+    if FN.padUI then on = false end -- Gamepad UI: the quest log stays in sight (see SetQuestLog)
     covering = (on and log) and true or false
     if log then log:SetAlpha(covering and 0 or 1) end
     -- The map's quest log arrow follows (see SetupMapPanel: it reads "closed" while covered).
     local toggle = WorldMapFrame and WorldMapFrame.SidePanelToggle
-    if toggle and toggle.Refresh and not InCombatLockdown() then toggle:Refresh() end
+    if toggle and toggle.Refresh and not InCombatLockdown() and not FN.padUI then toggle:Refresh() end
 end
 
 local floating = false -- the floating window has been placed (keeps where the player dragged it)
@@ -5608,12 +5624,13 @@ local function ApplyLayout()
         merged = true
     elseif docked then
         -- The quest log could not be opened (in combat): make room in the map window instead.
+        -- With the Gamepad UI the map window is left as it is, and the panel goes beside it.
         local map = WorldMapFrame
         local ratio = frame:GetEffectiveScale() / map:GetEffectiveScale()
         floating = false
         frame:SetClampedToScreen(false)
         frame:ClearAllPoints()
-        merged = MergeIntoMap(MERGED_WIDTH * ratio + 6)
+        merged = not FN.padUI and MergeIntoMap(MERGED_WIDTH * ratio + 6)
         if merged then
             -- Fill the room that was made, less a small margin on each side.
             -- Margins inside the room that was made. The stock map frame has a
@@ -5783,10 +5800,6 @@ local function CreateOptions()
     -- live on a separate `shell`, hidden while the panel is merged into the map
     -- window (the map window is the frame then).
     frame = CreateFrame("Frame", "ForeverNodesOptions", UIParent)
-    -- OpenMap's tray button shows whether this is open: told as it opens or closes.
-    local function OpenChanged() if FN.RefreshOpenMapTray then FN:RefreshOpenMapTray() end end
-    frame:HookScript("OnShow", OpenChanged)
-    frame:HookScript("OnHide", OpenChanged)
     local shell = stock and TryTemplate("Frame", nil, frame, "BasicFrameTemplate")
     local framed = shell ~= nil -- Blizzard's template supplied the border, title bar and close button
     shell = shell or CreateFrame("Frame", nil, frame)
@@ -5814,6 +5827,7 @@ local function CreateOptions()
         close:SetPoint("TOPRIGHT", 2, 2)
     end
     close:SetScript("OnClick", function() FN:CloseWindow() end)
+    FN.panelClose = close -- (RT shows beside it with the Gamepad UI: Buttons.lua)
 
     local skin = Skin()
     if skin then
@@ -5902,6 +5916,11 @@ local function CreateOptions()
         if nodesPage.header then nodesPage.header:Reset() end
         UndoMerge() -- hand the map window back at its own size
     end)
+    -- OpenMap's tray button shows whether this is open: told as it opens or closes. (Hooked after
+    -- the panel's own OnShow/OnHide are set: setting a script drops the hooks made before it.)
+    local function OpenChanged() if FN.RefreshOpenMapTray then FN:RefreshOpenMapTray() end end
+    frame:HookScript("OnShow", OpenChanged)
+    frame:HookScript("OnHide", OpenChanged)
     frame:Hide()
 end
 
@@ -6110,7 +6129,7 @@ function FN:SetupMapPanel()
         hooksecurefunc(map, "HandleUserActionToggleSidePanel", function()
             local keep = arrowSetting
             arrowSetting = nil
-            if internal or MapIsFullScreen() or not FN.db.dock or not State().open then return end
+            if internal or FN.padUI or MapIsFullScreen() or not FN.db.dock or not State().open then return end
             if covering and frame and frame:IsShown() and frame.docked then
                 -- The panel was showing (the quest log under it, which the game just closed):
                 -- the quest log comes in over the panel.
@@ -6200,9 +6219,10 @@ function FN:SetupMapPanel()
 
     local log = map.QuestLog
     if not log then return end
-    -- The quest log was opened some other way: it comes in over the node panel.
+    -- The quest log was opened some other way: it comes in over the node panel. (With the Gamepad
+    -- UI the two sit side by side: see SetQuestLog.)
     log:HookScript("OnShow", function()
-        if internal then return end
+        if internal or FN.padUI then return end
         if frame and frame:IsShown() and frame.docked then ClosePanel("peek") end
         C_Timer.After(0, MeasureQuestLayout) -- once the window has laid itself out
     end)
@@ -6210,6 +6230,7 @@ function FN:SetupMapPanel()
     for _, name in ipairs({ "QuestMapFrame_ShowQuestDetails", "QuestMapFrame_OpenToQuestDetails" }) do
         if type(_G[name]) == "function" then
             hooksecurefunc(name, function()
+                if FN.padUI then return end
                 if covering and frame and frame:IsShown() and frame.docked then
                     ClosePanel("peek")
                 elseif State().open and map:IsShown() then
@@ -6240,7 +6261,7 @@ function FN:SetupMapPanel()
 
     if type(map.HandleUserActionToggleSelf) == "function" then
         hooksecurefunc(map, "HandleUserActionToggleSelf", function()
-            if busy or not map:IsShown() or MapIsFullScreen() or not FN.db.dock then return end
+            if busy or FN.padUI or not map:IsShown() or MapIsFullScreen() or not FN.db.dock then return end
             if not settled then
                 RestorePanel() -- just opened: the panel straight away if it is the usual view
             elseif covering then
@@ -6261,7 +6282,7 @@ function FN:SetupMapPanel()
 
     if type(map.HandleUserActionToggleQuestLog) == "function" then
         hooksecurefunc(map, "HandleUserActionToggleQuestLog", function()
-            if busy then return end
+            if busy or FN.padUI then return end
             if not map:IsShown() then
                 -- The panel was up (the quest log under it), so the game closed the map. L asks
                 -- for the quest log: the map opens again with it, in this same frame.
@@ -6337,6 +6358,11 @@ function FN:OpenFromCommand()
         FN:ToggleMapPanel()
         return
     end
+    -- With the Gamepad UI the map is never opened from here (see SetQuestLog): the window floats.
+    if FN.padUI then
+        FN:ToggleOptions()
+        return
+    end
     if ToggleWorldMap then ToggleWorldMap() else ShowUIPanel(map) end
     if not map:IsShown() or MapIsFullScreen() then
         FN:ToggleOptions() -- no map side to sit in
@@ -6382,6 +6408,79 @@ function FN:ToggleMapPanel()
         return
     end
     OpenPanel()
+end
+
+-- What the panel's own controller cursor goes to with the game's Gamepad UI (Gamepad.lua): rows
+-- top to bottom, each left to right, and the scroll frame the lower rows sit in. The tab row (the
+-- professions, the sort switch, Settings), then on a profession's page Undo / Clear Selection /
+-- Select All, the skill bar, the trainer list when open, and each node.
+function FN:PadNavRows()
+    local rows = {}
+    if not (frame and frame:IsShown()) then return rows end
+    local function Add(list, b)
+        if b and b:IsVisible() then list[#list + 1] = b end
+    end
+    local top = {}
+    for _, kind in ipairs(FN.kinds) do Add(top, navTabs[kind]) end
+    if selected ~= SETTINGS then Add(top, nodesPage.sortToggle) end
+    Add(top, navTabs[SETTINGS])
+    rows[1] = top
+    if selected == SETTINGS or not pages.Nodes:IsShown() then return rows, settingsScroll end
+    local tools = {}
+    Add(tools, nodesPage.undo)
+    Add(tools, nodesPage.none)
+    Add(tools, nodesPage.all)
+    if #tools > 0 then rows[#rows + 1] = tools end
+    local bar = nodesPage.header and nodesPage.header.bar
+    if bar and bar:IsVisible() then rows[#rows + 1] = { bar } end
+    local trainers = nodesPage.trainers
+    if trainers and trainers.open then
+        if trainers.sortToggle and trainers.sortToggle:IsVisible() then rows[#rows + 1] = { trainers.sortToggle } end
+        for _, r in ipairs(trainers.rows or {}) do
+            if r:IsShown() then rows[#rows + 1] = { r } end
+        end
+        if trainers.hide and trainers.hide:IsShown() then rows[#rows + 1] = { trainers.hide } end
+    end
+    for i = 1, #(nodesPage.list or {}) do
+        local r = nodesPage.rows[i]
+        if r and r:IsShown() then rows[#rows + 1] = { r } end
+    end
+    return rows, nodesPage.scroll
+end
+
+-- The page tabs (the professions', then the gear's), left to right as on screen, and which of
+-- them is open: for the controller's bumpers (Gamepad.lua).
+function FN:PadTabs()
+    local tabs = {}
+    if not (frame and frame:IsShown()) then return tabs end
+    for _, kind in ipairs(FN.kinds) do
+        local tab = navTabs[kind]
+        if tab and tab:IsVisible() then tabs[#tabs + 1] = tab end
+    end
+    local gear = navTabs[SETTINGS]
+    if gear and gear:IsVisible() then tabs[#tabs + 1] = gear end
+    table.sort(tabs, function(a, b) return (a:GetLeft() or 0) < (b:GetLeft() or 0) end)
+    local open
+    for i, tab in ipairs(tabs) do
+        if tab == navTabs[selected] then open = i end
+    end
+    return tabs, open
+end
+
+-- What the controller's X and Y work (Gamepad.lua), with the cursor on `target`: the sort toggle
+-- (the trainer list's while the cursor is in that list, else the node list's), and the skill bar
+-- (which opens and closes the trainers). Nil for each on the Settings page.
+function FN:PadControls(target)
+    if not (frame and frame:IsShown()) or selected == SETTINGS or not pages.Nodes:IsShown() then return nil end
+    local T = nodesPage.trainers
+    local inTrainers = false
+    if T and T.open and target then
+        inTrainers = target == T.sortToggle or target == T.hide
+        for _, r in ipairs(T.rows or {}) do
+            if r == target then inTrainers = true end
+        end
+    end
+    return inTrainers and T.sortToggle or nodesPage.sortToggle, nodesPage.header and nodesPage.header.bar
 end
 
 -- The first launch tour (Buttons.lua draws it; these set the panel up for each step) -------------

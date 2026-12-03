@@ -1,3 +1,23 @@
+## 1.5.8
+
+**New**
+
+- Gamepad UI support. With the game's Gamepad UI on, the panel opens beside the world map and works with a controller:
+  - RT opens and closes the panel while the map is open, LT closes it. The Forever Nodes button sits just outside the map's top right corner, with RT's picture beside it (and beside the panel's close button while it's open).
+  - D-pad right from a quest moves into the panel (or onto the Forever Nodes button while it's closed, where A opens it). The D-pad moves around the panel (hold it to keep moving), A selects, and D-pad left from the start of a row goes back to the quest log. It returns to where you left off.
+  - X sorts, Y opens or closes the trainers, LB and RB switch tabs and the right stick scrolls the list, each with its button's picture on what it works. The Settings page is coming to the controller soon.
+  - The quest log and its button prompts dim while you're in the panel, and the hovered quest's tooltip moves beside the panel instead of over it.
+- A key binding to open or close the panel: Key Bindings, AddOns, Forever Nodes.
+
+**Changes**
+
+- World map icons are drawn on their own layer. Zooming the map and opening or closing the quest log are much faster in zones with lots of nodes. The icons look the same.
+
+**Fixes**
+
+- With the Gamepad UI, the game no longer blames Forever Nodes for blocked actions after using the world map (an "AddOn tried to call the protected function" popup naming Forever Nodes).
+- OpenMap's Forever Nodes button lights up again when the panel comes back after the quest log was shown.
+
 ## 1.5.7
 
 **New**

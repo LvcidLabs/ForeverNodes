@@ -98,6 +98,7 @@ Forever Nodes puts every known herb, ore and fishing pool in WoW: Forever on you
 - **Colors** by profession, difficulty, node type or your own
 - **Skill levels on tooltips** in the world, on the map and the minimap
 - **Matches your UI** (stock or EllesmereUI) and works with OpenMap
+- **Gamepad UI support:** open the panel with RT and move through it with the D-pad
 
 <br>
 

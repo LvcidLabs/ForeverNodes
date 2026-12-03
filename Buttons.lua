@@ -135,18 +135,26 @@ local function SetupWorldMapButton()
     end
     -- Starred onto OpenMap's button tray (see SetupOpenMapTray), Forever Nodes has a button there,
     -- so ours steps aside. OpenMap keeps its starred buttons in OpenMapDB.worldmap.favorites.
+    -- With the game's Gamepad UI on, OpenMap leaves the world map to Blizzard and sets up no menu
+    -- or tray at all (its OpenMapMenu frame is never made): then ours stays, the only way to the panel.
     local TRAY_ID = "ext.ForeverNodes.panel"
     local function OnOpenMapTray()
         local settings = OpenMapOn() and type(OpenMapDB) == "table" and OpenMapDB.worldmap
         if not (type(settings) == "table" and settings.enabled ~= false and settings.mapButtons ~= false
             and type(settings.favorites) == "table") then return false end
+        -- (its own controller view, OpenMap's Gamepad UI test, has a menu but no tray either)
+        if not _G.OpenMapMenu or FN.padUI then return false end
         for _, id in ipairs(settings.favorites) do
             if id == TRAY_ID then return true end
         end
         return false
     end
     local btn = CreateFrame("Button", "ForeverNodesWorldMapButton", map)
-    local function ShowWanted() return FN.db.mapButtonShown and not OnOpenMapTray() end
+    -- (With the Gamepad UI it hides while the panel is open, RT showing by the panel's X: see PadUpdate.)
+    local function ShowWanted()
+        if FN.padUI and FN.MapPanelOpen and FN:MapPanelOpen() then return false end
+        return FN.db.mapButtonShown and not OnOpenMapTray()
+    end
     btn:SetSize(26, 26)
     btn:SetFrameLevel(math.min(map:GetFrameLevel() + 2000, 9900))
 
@@ -351,6 +359,11 @@ local function SetupWorldMapButton()
     -- there, in the map's top right corner).
     local function Anchor()
         btn:ClearAllPoints()
+        -- Gamepad UI: just outside the window's top right corner, RT's picture beside it (PadUpdate).
+        if FN.padUI then
+            btn:SetPoint("TOPLEFT", map, "TOPRIGHT", 6, -4)
+            return
+        end
         local pos = FN.db.mapButtonPos
         local ratio = viewport:GetEffectiveScale() / btn:GetEffectiveScale()
         local left, bottom, right, top = Bounds()
@@ -435,6 +448,134 @@ local function SetupWorldMapButton()
             wasOnTray = onTray
             btn:SetShown(ShowWanted())
         end)
+    end
+
+    -- With the game's Gamepad UI on (FN.padUI) the controller can't reach this button, so while
+    -- the map is open RT opens and closes the panel, and LT closes it too. The button sits just
+    -- outside the map window's top right corner with RT's picture beside it; while the panel is
+    -- open it hides, and RT's picture floats just right of the panel's close button instead.
+    -- The map's own controls leave the triggers alone (they go from window to window, which only
+    -- matters with other windows open beside the map; the right-stick click pings, the bumpers
+    -- open the top bar's lists, Y has the quest log's menu). Only while the interface has the
+    -- controller's focus, so the triggers stay the player's when they step out of it to play.
+    -- Bound the way the game binds its own controller buttons (priority overrides, on buttons of
+    -- our own), looked at a few times a second while the map is open (reads only). Bindings can't
+    -- change in combat: then they wait.
+
+    -- A controller button's picture as the game's own prompts draw it (FN:PadAtlas, Gamepad.lua).
+    local function ShowPadAtlas(texture, label, key, short)
+        local atlas = FN.PadAtlas and FN:PadAtlas(key)
+        if atlas then texture:SetAtlas(atlas) end
+        texture:SetShown(atlas ~= nil)
+        label:SetText(atlas and "" or short) -- (no picture: the button's name)
+    end
+
+    -- RT just right of the button, on a frame of its own: EllesmereUI's button skin (Place) fades every
+    -- picture on the button itself but its icon.
+    local padGlyphFrame = CreateFrame("Frame", nil, btn)
+    padGlyphFrame:SetSize(28, 28)
+    padGlyphFrame:SetPoint("LEFT", btn, "RIGHT", 1, 0)
+    local padGlyph = padGlyphFrame:CreateTexture(nil, "OVERLAY")
+    padGlyph:SetAllPoints()
+    padGlyph:Hide()
+    local padGlyphText = padGlyphFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    padGlyphText:SetPoint("CENTER")
+
+    -- While the panel is open: RT just right of its close button (floating outside the window),
+    -- on a frame of its own beside the button (made once the panel is).
+    local closeGlyphFrame, closeGlyph, closeGlyphText
+    local function ShowCloseGlyph(on)
+        local close = FN.panelClose
+        if not close then return end
+        if not closeGlyphFrame then
+            closeGlyphFrame = CreateFrame("Frame", nil, close)
+            closeGlyphFrame:SetSize(28, 28)
+            closeGlyphFrame:SetPoint("LEFT", close, "RIGHT", 2, 0)
+            closeGlyph = closeGlyphFrame:CreateTexture(nil, "OVERLAY")
+            closeGlyph:SetAllPoints()
+            closeGlyphText = closeGlyphFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            closeGlyphText:SetPoint("CENTER")
+        end
+        if on then ShowPadAtlas(closeGlyph, closeGlyphText, "PADRTRIGGER", "RT") end
+        closeGlyphFrame:SetShown(on)
+    end
+
+    local function PadButton(name, onClick)
+        local b = CreateFrame("Button", name, UIParent)
+        b:SetScript("OnClick", onClick)
+        return b
+    end
+    local padToggle = PadButton("ForeverNodesPadToggle", function()
+        if map:IsShown() then FN:ToggleMapPanel() end
+    end)
+    local padClose = PadButton("ForeverNodesPadClose", function()
+        if FN:MapPanelOpen() then FN:ToggleMapPanel() end
+    end)
+
+    local toggleBound, closeBound, shownOpen = false, false, nil
+    local function PadUpdate()
+        local focused = FN.padUI and map:IsShown() or false
+        local controls = GamepadMode and GamepadMode.FrameControlsManager
+        if focused and controls and controls.isUIFocused == false then focused = false end
+        local open = FN:MapPanelOpen()
+        -- The button or the prompt, as the panel comes and goes.
+        if FN.padUI and open ~= shownOpen then
+            shownOpen = open
+            btn:SetShown(ShowWanted())
+            if not open then ShowPadAtlas(padGlyph, padGlyphText, "PADRTRIGGER", "RT") end
+            ShowCloseGlyph(open)
+        end
+        if InCombatLockdown() then return end
+        if focused ~= toggleBound then
+            if focused then
+                SetOverrideBindingClick(padToggle, true, "PADRTRIGGER", "ForeverNodesPadToggle", "LeftButton")
+            else
+                ClearOverrideBindings(padToggle)
+            end
+            toggleBound = focused
+        end
+        local closing = focused and open
+        if closing ~= closeBound then
+            if closing then
+                SetOverrideBindingClick(padClose, true, "PADLTRIGGER", "ForeverNodesPadClose", "LeftButton")
+            else
+                ClearOverrideBindings(padClose)
+            end
+            closeBound = closing
+        end
+    end
+    local padWatch, padSince = CreateFrame("Frame"), 0
+    padWatch:SetScript("OnUpdate", function(_, elapsed)
+        padSince = padSince + elapsed
+        if padSince < 0.1 then return end
+        padSince = 0
+        PadUpdate()
+        -- let go once nothing is bound and the map is closed: nothing to watch
+        if not (toggleBound or closeBound) and not map:IsShown() then padWatch:Hide() end
+    end)
+    padWatch:Hide()
+    map:HookScript("OnShow", function()
+        if not FN.padUI then return end
+        shownOpen = nil -- look again: the button or the close button's RT
+        padWatch:Show()
+    end)
+    -- A fight starting: the triggers are let go while bindings can still change (they can't once
+    -- it has started), so they are never held over a fight; they come back after it.
+    local padFight = CreateFrame("Frame")
+    padFight:RegisterEvent("PLAYER_REGEN_DISABLED")
+    padFight:SetScript("OnEvent", function()
+        if toggleBound then ClearOverrideBindings(padToggle) toggleBound = false end
+        if closeBound then ClearOverrideBindings(padClose) closeBound = false end
+    end)
+    -- The game just bound `key` again for its own controls (it does so as its windows and focus
+    -- change; the newest binding of a key wins): the triggers are put back on top while ours
+    -- (Gamepad.lua watches for this).
+    function FN:PadReassertTriggers(key)
+        if key == "PADRTRIGGER" and toggleBound then
+            SetOverrideBindingClick(padToggle, true, "PADRTRIGGER", "ForeverNodesPadToggle", "LeftButton")
+        elseif key == "PADLTRIGGER" and closeBound then
+            SetOverrideBindingClick(padClose, true, "PADLTRIGGER", "ForeverNodesPadClose", "LeftButton")
+        end
     end
 
     -- First install: the first time the map opens it dims, except for a circle around this
@@ -774,7 +915,7 @@ local function SetupWorldMapButton()
     end
     btn:RegisterForDrag("LeftButton")
     btn:SetScript("OnDragStart", function(self)
-        if FN.db.mapButtonLocked or tourStep then return end
+        if FN.db.mapButtonLocked or tourStep or FN.padUI then return end -- (Gamepad UI: its own place)
         dragging = true
         FN.HideTip()
         self:SetScript("OnUpdate", FollowCursor)
@@ -1008,7 +1149,9 @@ local function SetupSettingsPage()
     open:SetPoint("TOP", intro, "BOTTOM", 0, -34) -- centered under the line above, with room above it
     open:SetText("Open Forever Nodes")
     open:SetScript("OnClick", function()
-        if SettingsPanel and SettingsPanel:IsShown() then HideUIPanel(SettingsPanel) end
+        -- (not with the Gamepad UI: a window closed from here counts as Forever Nodes' with the
+        -- controller's window list, which then blocks its buttons; see SetQuestLog, Options.lua)
+        if SettingsPanel and SettingsPanel:IsShown() and not FN.padUI then HideUIPanel(SettingsPanel) end
         FN:OpenFromCommand()
     end)
     -- Straight to the window's Settings page.
@@ -1017,7 +1160,9 @@ local function SetupSettingsPage()
     openSettings:SetPoint("TOPLEFT", open, "BOTTOMLEFT", 0, -6)
     openSettings:SetText("Show Settings")
     openSettings:SetScript("OnClick", function()
-        if SettingsPanel and SettingsPanel:IsShown() then HideUIPanel(SettingsPanel) end
+        -- (not with the Gamepad UI: a window closed from here counts as Forever Nodes' with the
+        -- controller's window list, which then blocks its buttons; see SetQuestLog, Options.lua)
+        if SettingsPanel and SettingsPanel:IsShown() and not FN.padUI then HideUIPanel(SettingsPanel) end
         FN:OpenToSettings()
     end)
     local also = page:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -1134,6 +1279,7 @@ end
 function FN:SetupButtons()
     SetupWorldMapButton()
     FN:SetupMapPanel()
+    if FN.SetupGamepad then FN:SetupGamepad() end -- the panel's own controller cursor (Gamepad.lua)
     SetupMinimapButton()
     SetupOpenMapTray()
     SetupSettingsPage()
