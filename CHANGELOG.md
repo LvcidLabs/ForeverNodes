@@ -18,6 +18,10 @@
 - With the Gamepad UI, the game no longer blames Forever Nodes for blocked actions after using the world map (an "AddOn tried to call the protected function" popup naming Forever Nodes).
 - OpenMap's Forever Nodes button lights up again when the panel comes back after the quest log was shown.
 
+**Known issue**
+
+- With OpenMap, the world map icons don't show on OpenMap's map while you're in combat (it switches to its own view then). They're back as soon as the fight ends. A fix is on the way.
+
 ## 1.5.7
 
 **New**
