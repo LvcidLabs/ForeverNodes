@@ -359,6 +359,253 @@ local function Rounded(owner, layer, file)
     return t
 end
 
+-- Menus: our own dropdown / right-click menu, drawn like the game's (its background, ticks,
+-- highlight and submenu arrow). The game's own menus are never opened from Forever Nodes: with the
+-- Gamepad UI on, the controller's focus handling takes over every game menu as it opens, and one
+-- opened from an addon's click counts as the addon's, so the game later blocks its own controller
+-- actions in Forever Nodes' name (GitHub #4).
+--   FN:OpenMenu(owner, items, opts) -- the same owner again closes it
+--   items: { kind = "title" | "divider" | "radio" | "check" | "button" | "submenu", text,
+--            checked = function, onClick, onEnter, onLeave, items (a submenu's) }
+--   opts:  { minWidth, atCursor (else under the owner), onClose }
+do
+    local ROW_H, DIVIDER_H = 20, 10
+    local INSET_L, INSET_R, INSET_T, INSET_B = 8, 8, 8, 15
+    local levels, owner, onClose = {}, nil, nil
+    local Show, CloseFrom
+
+    local function Atlas(tex, name)
+        local ok = tex.SetAtlas and tex:SetAtlas(name, true)
+        return ok
+    end
+
+    local function NewMenu(level)
+        local m = CreateFrame("Frame", nil, UIParent)
+        m:SetFrameStrata("FULLSCREEN_DIALOG")
+        m:SetFrameLevel(50 + level * 10)
+        m:SetClampedToScreen(true)
+        m:EnableMouse(true)
+        m:Hide()
+        m.level, m.rows = level, {}
+        local bg = m:CreateTexture(nil, "BACKGROUND", nil, -1)
+        if Atlas(bg, "common-dropdown-bg") then
+            bg:ClearAllPoints()
+            bg:SetPoint("TOPLEFT", -10, 3)
+            bg:SetPoint("BOTTOMRIGHT", 10, -3)
+            bg:SetAlpha(0.925)
+        else
+            bg:SetAllPoints()
+            bg:SetColorTexture(0.04, 0.04, 0.04, 0.95)
+        end
+        if level == 1 then
+            m:SetScript("OnHide", function()
+                CloseFrom(2)
+                local done = onClose
+                owner, onClose = nil, nil
+                if done then done() end
+            end)
+            -- Gone with whatever opened it (the panel closing, the map closing).
+            m:SetScript("OnUpdate", function(self)
+                if owner and not owner:IsVisible() then self:Hide() end
+            end)
+            m:SetScript("OnKeyDown", function(self, key)
+                if InCombatLockdown() then return end
+                if key == "ESCAPE" then
+                    self:SetPropagateKeyboardInput(false)
+                    self:Hide()
+                else
+                    self:SetPropagateKeyboardInput(true)
+                end
+            end)
+        end
+        levels[level] = m
+        return m
+    end
+
+    function CloseFrom(level)
+        for l = #levels, level, -1 do
+            if levels[l]:IsShown() then levels[l]:Hide() end
+        end
+    end
+
+    local function RefreshMarks(m)
+        for _, r in ipairs(m.rows) do
+            if r:IsShown() and r.item and r.item.checked then
+                r.mark:SetShown(r.item.checked() and true or false)
+            end
+        end
+    end
+
+    local function NewRow(m)
+        local r = CreateFrame("Button", nil, m)
+        r:SetHeight(ROW_H)
+        r.hl = r:CreateTexture(nil, "BACKGROUND")
+        r.hl:SetAllPoints()
+        r.hl:SetTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+        r.hl:SetBlendMode("ADD")
+        r.hl:Hide()
+        r.tick = r:CreateTexture(nil, "ARTWORK")
+        r.mark = r:CreateTexture(nil, "OVERLAY")
+        r.arrow = r:CreateTexture(nil, "ARTWORK")
+        r.arrow:SetSize(16, 16)
+        r.arrow:SetPoint("RIGHT")
+        r.arrow:SetTexture("Interface\\ChatFrame\\ChatFrameExpandArrow")
+        r.divider = r:CreateTexture(nil, "ARTWORK")
+        r.divider:SetPoint("LEFT")
+        r.divider:SetPoint("RIGHT")
+        r.divider:SetHeight(13)
+        r.divider:SetTexture("Interface\\Common\\UI-TooltipDivider-Transparent")
+        r.text = r:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        r.text:SetJustifyH("LEFT")
+        r.text:SetHeight(ROW_H)
+        r:SetScript("OnEnter", function(self)
+            local item = self.item
+            if not item then return end
+            self.hl:Show()
+            if item.kind == "submenu" then
+                Show(m.level + 1, item.items, self)
+            else
+                CloseFrom(m.level + 1)
+            end
+            if item.onEnter then item.onEnter() end
+        end)
+        r:SetScript("OnLeave", function(self)
+            self.hl:Hide()
+            if self.item and self.item.onLeave then self.item.onLeave() end
+        end)
+        r:SetScript("OnClick", function(self)
+            local item = self.item
+            if not item or item.kind == "submenu" then return end
+            if SOUNDKIT and SOUNDKIT.U_CHAT_SCROLL_BUTTON then PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON) end
+            if item.onClick then item.onClick() end
+            if item.kind == "check" then
+                RefreshMarks(m) -- a tick box keeps the menu open, as the game's do
+            else
+                CloseFrom(1)
+            end
+        end)
+        return r
+    end
+
+    local function SetUpRow(r, item)
+        r.item = item
+        local kind = item.kind
+        local clickable = kind ~= "title" and kind ~= "divider"
+        r:EnableMouse(clickable)
+        r.hl:Hide()
+        r.tick:Hide()
+        r.mark:Hide()
+        r.arrow:SetShown(kind == "submenu")
+        r.divider:SetShown(kind == "divider")
+        r.text:SetShown(kind ~= "divider")
+        r.text:ClearAllPoints()
+        r:SetHeight(kind == "divider" and DIVIDER_H or ROW_H)
+        local lead = 0
+        if kind == "radio" or kind == "check" then
+            local radio = kind == "radio"
+            r.tick:ClearAllPoints()
+            r.mark:ClearAllPoints()
+            if not Atlas(r.tick, radio and "common-dropdown-tickradial" or "common-dropdown-ticksquare") then
+                r.tick:SetTexture("Interface\\Buttons\\UI-CheckBox-Up")
+                r.tick:SetSize(16, 16)
+            end
+            if not Atlas(r.mark, radio and "common-dropdown-icon-radialtick-yellow" or "common-dropdown-icon-checkmark-yellow") then
+                r.mark:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+                r.mark:SetSize(16, 16)
+            end
+            if radio then
+                r.tick:SetPoint("LEFT", -3, 0)
+                r.mark:SetPoint("TOPLEFT", r.tick, "TOPLEFT")
+                r.text:SetPoint("LEFT", r.tick, "RIGHT", 1, 0)
+                lead = r.tick:GetWidth() - 3 + 1
+            else
+                r.tick:SetPoint("LEFT")
+                r.mark:SetPoint("CENTER", r.tick, "CENTER", 2, 1)
+                r.text:SetPoint("LEFT", r.tick, "RIGHT", 7, 1)
+                lead = r.tick:GetWidth() + 7
+            end
+            r.tick:Show()
+            r.mark:SetShown(item.checked and item.checked() and true or false)
+        else
+            r.text:SetPoint("LEFT")
+        end
+        r.text:SetText(item.text or "")
+        local w = (kind == "divider") and 0 or (lead + r.text:GetStringWidth() + (kind == "submenu" and 20 or 0))
+        return w
+    end
+
+    function Show(level, items, anchor, opts)
+        local m = levels[level] or NewMenu(level)
+        CloseFrom(level + 1)
+        local width, y = 0, INSET_T
+        for i, item in ipairs(items) do
+            local r = m.rows[i] or NewRow(m)
+            m.rows[i] = r
+            width = math.max(width, SetUpRow(r, item))
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", m, "TOPLEFT", INSET_L, -y)
+            y = y + r:GetHeight()
+            r:Show()
+        end
+        for i = #items + 1, #m.rows do m.rows[i]:Hide(); m.rows[i].item = nil end
+        width = math.ceil(width) + 20 -- the game's menus pad their widest entry by 20
+        local total = math.max(INSET_L + width + INSET_R, opts and opts.minWidth or 0)
+        for i = 1, #items do m.rows[i]:SetWidth(total - INSET_L - INSET_R) end
+        m:SetSize(total, y + INSET_B)
+        m:ClearAllPoints()
+        if level > 1 then
+            m:SetPoint("TOPLEFT", anchor, "TOPRIGHT", INSET_R + 12, INSET_T)
+        elseif opts and opts.atCursor then
+            local x, cy = GetCursorPosition()
+            local s = UIParent:GetEffectiveScale()
+            m:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / s, cy / s)
+        else
+            m:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
+        end
+        m:Show()
+        m:Raise()
+        return m
+    end
+
+    function FN:OpenMenu(from, items, opts)
+        local first = levels[1]
+        if first and first:IsShown() then
+            local same = owner == from
+            first:Hide()
+            if same then return nil end -- a second click on what opened it closes it
+        end
+        local m = Show(1, items, from, opts)
+        owner, onClose = from, opts and opts.onClose
+        if not InCombatLockdown() then
+            m:EnableKeyboard(true)
+            m:SetPropagateKeyboardInput(true)
+        end
+        return m
+    end
+
+    function FN:CloseMenu()
+        if levels[1] then CloseFrom(1) end
+    end
+
+    -- A click anywhere else closes it (not on what opened it: its own click toggles it).
+    local events = CreateFrame("Frame")
+    events:RegisterEvent("GLOBAL_MOUSE_DOWN")
+    events:RegisterEvent("PLAYER_REGEN_DISABLED")
+    events:SetScript("OnEvent", function(_, event)
+        local first = levels[1]
+        if not (first and first:IsShown()) then return end
+        if event == "PLAYER_REGEN_DISABLED" then
+            first:EnableKeyboard(false) -- (keys can't be let through from here in combat)
+            return
+        end
+        for _, m in ipairs(levels) do
+            if m:IsShown() and m:IsMouseOver() then return end
+        end
+        if owner and owner:IsMouseOver() then return end
+        CloseFrom(1)
+    end)
+end
+
 -- A card-style button: faint fill and edge, bronze when selected.
 local function Card(parent, text, width, height, onClick)
     if Stock() then
@@ -644,6 +891,17 @@ local function MultiToggle(parent, labels, onPick)
         x = x + w
     end
     b:SetWidth(x)
+    -- The controller's cursor picks a part: an unseen button over each (the mouse goes through
+    -- them to the switch itself). See Gamepad.lua.
+    for i, p in ipairs(parts) do
+        local part = CreateFrame("Button", nil, b)
+        part:SetPoint("TOPLEFT", b, "TOPLEFT", p.x, 0)
+        part:SetSize(p.w, 22)
+        part:EnableMouse(false)
+        part.padPart = true
+        part:SetScript("OnClick", function() onPick(i) end)
+    end
+    b.padParts = true
     b:SetScript("OnClick", function(self)
         local cx = GetCursorPosition() / self:GetEffectiveScale() - self:GetLeft()
         for i, p in ipairs(parts) do
@@ -800,7 +1058,7 @@ local function Slider(parent, text, minValue, maxValue, step, fmt, get, set, onR
     return holder
 end
 
--- Color picker extras: one hex box (with opacity) and Copy / Paste, in the game's picker.
+-- Color picker: hex helpers.
 
 local function ColorToHex(c)
     local function Byte(v) return floor(v * 255 + 0.5) end
@@ -818,31 +1076,106 @@ local function HexToColor(text)
     return Part(1), Part(3), Part(5), #text == 8 and Part(7) or nil
 end
 
--- Moves the game's picker to a color.
-local function SetPicker(r, g, b, a)
-    local wheel = ColorPickerFrame.Content and ColorPickerFrame.Content.ColorPicker
-    if wheel and wheel.SetColorRGB then
-        wheel:SetColorRGB(r, g, b)
-        if wheel.SetColorAlpha then wheel:SetColorAlpha(a) end
-    elseif ColorPickerFrame.SetColorRGB then
-        ColorPickerFrame:SetColorRGB(r, g, b)
-        if OpacitySliderFrame then OpacitySliderFrame:SetValue(1 - a) end
+-- Our own color picker, laid out like the game's (its wheel, brightness and opacity bars, new
+-- and old color, hex box, Okay / Cancel), plus Copy / Paste / Default. The game's picker is
+-- never opened from Forever Nodes: with the Gamepad UI on it hands itself to the controller's
+-- focus handling as it shows, and shown from an addon that counts as the addon's, so the game
+-- later blocks its own controller actions in Forever Nodes' name (GitHub #4).
+-- pick.frame: the window; pick.copied: the color Copy holds; pick.hide: run as it closes
+local pick = { hide = {} }
+
+local function Picker()
+    if pick.frame then return pick.frame end
+    local f = CreateFrame("Frame", nil, UIParent)
+    f:SetSize(388, 210)
+    f:SetPoint("CENTER")
+    f:SetFrameStrata("FULLSCREEN_DIALOG")
+    f:SetToplevel(true)
+    f:SetClampedToScreen(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    f:Hide()
+
+    -- Two looks, picked each time it opens (f.Restyle): the game's dialog border and header with
+    -- the stock look, and a dark box with a black edge with EllesmereUI or the Dark theme.
+    local TITLE_TEXT = COLOR_PICKER or "Color Picker"
+    local blizz, dark = {}, {}
+    local border = TryTemplate("Frame", nil, f, "DialogBorderTemplate")
+    local header = TryTemplate("Frame", nil, f, "DialogHeaderTemplate")
+    if header and header.Setup then
+        header:Setup(TITLE_TEXT)
+    elseif header then
+        header:Hide()
+        header = nil
     end
-end
+    blizz[#blizz + 1], blizz[#blizz + 2] = border, header
+    local back = Fill(f, "BACKGROUND", 0.05, 0.05, 0.05, 0.97)
+    back:SetAllPoints()
+    local strip = Fill(f, "BORDER", 0, 0, 0, 0.35)
+    strip:SetPoint("TOPLEFT", 1, -1)
+    strip:SetPoint("TOPRIGHT", -1, -1)
+    strip:SetHeight(22)
+    local title = Label(f, "GameFontNormal", TITLE_TEXT)
+    title:SetPoint("TOP", 0, -6)
+    dark[#dark + 1], dark[#dark + 2], dark[#dark + 3] = back, strip, title
+    for _, edge in ipairs(Outline(f, f, 0, 0, 0, 1)) do dark[#dark + 1] = edge end
 
-local pickerExtras, copiedColor
+    local sel = CreateFrame("ColorSelect", nil, f)
+    sel:SetSize(255, 142)
+    sel:SetPoint("TOPLEFT", 23, -30)
+    local function Thumb(w, h, l, r, t, b)
+        local tex = sel:CreateTexture(nil, "OVERLAY")
+        tex:SetTexture("Interface\\Buttons\\UI-ColorPicker-Buttons")
+        tex:SetSize(w, h)
+        tex:SetTexCoord(l, r, t, b)
+        return tex
+    end
+    local wheel = sel:CreateTexture(nil, "ARTWORK")
+    wheel:SetSize(128, 128)
+    wheel:SetPoint("TOPLEFT", 0, -7)
+    sel:SetColorWheelTexture(wheel)
+    sel:SetColorWheelThumbTexture(Thumb(10, 10, 0, 0.15625, 0, 0.625))
+    local value = sel:CreateTexture(nil, "ARTWORK")
+    value:SetSize(32, 128)
+    value:SetPoint("LEFT", wheel, "RIGHT", 24, 0)
+    sel:SetColorValueTexture(value)
+    sel:SetColorValueThumbTexture(Thumb(48, 14, 0.25, 1, 0, 0.875))
+    if sel.SetColorAlphaTexture then
+        local alpha = sel:CreateTexture(nil, "ARTWORK", nil, 1)
+        alpha:SetSize(32, 128)
+        alpha:SetPoint("LEFT", value, "RIGHT", 24, 0)
+        sel:SetColorAlphaTexture(alpha)
+        sel:SetColorAlphaThumbTexture(Thumb(48, 14, 0.25, 1, 0, 0.875))
+        local checker = sel:CreateTexture(nil, "ARTWORK", nil, 0)
+        if checker:SetAtlas("colorpicker-checkerboard", true) then
+            checker:SetPoint("TOPLEFT", alpha, "TOPLEFT")
+        else
+            checker:Hide()
+        end
+    end
+    f.sel = sel
 
-local function PickerExtras()
-    if pickerExtras then return pickerExtras end
-    -- The game's picker has its own six-digit hex box. Ours takes its place in the window: one
-    -- box, wide enough for the opacity too (RRGGBBAA), following the picker as it moves and
-    -- moving the picker as a valid color is typed. Copy and Paste sit above it.
-    local stockHex = ColorPickerFrame.Content and ColorPickerFrame.Content.HexBox
-    local f = CreateFrame("Frame", nil, ColorPickerFrame)
+    -- The color being picked over the one it started as.
+    f.current = f:CreateTexture(nil, "ARTWORK")
+    f.current:SetSize(47, 25)
+    f.current:SetPoint("TOPLEFT", f, "TOPRIGHT", -100, -37)
+    f.original = f:CreateTexture(nil, "ARTWORK")
+    f.original:SetSize(47, 25)
+    f.original:SetPoint("TOPLEFT", f.current, "BOTTOMLEFT")
+
+    -- One hex box (with the opacity when it is see-through: RRGGBBAA), following the picker and
+    -- moving it as a valid color is typed.
     local hash = Label(f, nil, "#")
     local box = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
     box:SetAutoFocus(false)
     box:SetMaxLetters(9)
+    box:SetSize(78, 20)
+    box:SetFontObject(GameFontHighlightSmall) -- all eight digits fit
+    box:SetPoint("BOTTOMRIGHT", -23, 45)
+    hash:SetPoint("RIGHT", box, "LEFT", -5, 0)
     box:SetScript("OnTextChanged", function(self, typed)
         if not typed then return end
         local r, g, b, a = HexToColor(self:GetText())
@@ -860,153 +1193,170 @@ local function PickerExtras()
     end)
     f.box = box
 
-    local copy = Card(f, "Copy", 58, 22, function()
+    local copy = Card(f, "Copy", 45, 22, function()
         local c = f.color
-        copiedColor = { c[1], c[2], c[3], c[4] or 1 }
+        pick.copied = { c[1], c[2], c[3], c[4] or 1 }
     end)
-    local paste = Card(f, "Paste", 58, 22, function()
-        if copiedColor then f.set(copiedColor[1], copiedColor[2], copiedColor[3], copiedColor[4]) end
+    local paste = Card(f, "Paste", 45, 22, function()
+        if pick.copied then f.set(pick.copied[1], pick.copied[2], pick.copied[3], pick.copied[4]) end
     end)
     -- Addons cannot reach the system clipboard: these carry a color between pickers here.
-    local function Tip(button, title, text)
+    local function Tip(button, title, text, extra)
         button:HookScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:SetText(title)
             GameTooltip:AddLine(text, 1, 1, 1, true)
-            GameTooltip:AddLine("For the system clipboard, click the hex box and use Ctrl+C / Ctrl+V.", 0.6, 0.6, 0.6, true)
+            if extra then GameTooltip:AddLine(extra, 0.6, 0.6, 0.6, true) end
             GameTooltip:Show()
         end)
         button:HookScript("OnLeave", function() GameTooltip:Hide() end)
     end
-    Tip(copy, "Copy color", "Remembers this color, to paste into another color in Forever Nodes.")
-    Tip(paste, "Paste color", "Uses the color last copied with Copy.")
+    local CLIP = "For the system clipboard, click the hex box and use Ctrl+C / Ctrl+V."
+    Tip(copy, "Copy color", "Remembers this color, to paste into another color in Forever Nodes.", CLIP)
+    Tip(paste, "Paste color", "Uses the color last copied with Copy.", CLIP)
     -- Puts back the color's own default (only for colors that have one: f.default).
-    local reset = Card(f, "Default", 58, 22, function()
+    local reset = Card(f, "Default", 94, 22, function()
         local c = f.default and f.default()
         if c then f.set(c[1], c[2], c[3], c[4] or 1) end
     end)
-    reset:HookScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Default color")
-        GameTooltip:AddLine("Puts back this color's own default.", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    reset:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    Tip(reset, "Default color", "Puts back this color's own default.")
     f.resetButton = reset
+    -- Under the color squares: Copy | Paste side by side, Default under them, just over the box.
+    reset:SetPoint("BOTTOMRIGHT", box, "TOPRIGHT", 0, 8)
+    paste:SetPoint("BOTTOMRIGHT", reset, "TOPRIGHT", 0, 4)
+    copy:SetPoint("RIGHT", paste, "LEFT", -4, 0)
 
-    if stockHex then
-        -- Inside the window, where the game's box was. That one steps aside only while our
-        -- box is up, so the picker is unchanged when something else opens it.
-        f:SetAllPoints(ColorPickerFrame)
-        f:SetFrameLevel(stockHex:GetFrameLevel() + 5)
-        local function GameBox(on)
-            stockHex:SetAlpha(on and 1 or 0)
-            stockHex:EnableMouse(on)
-            if stockHex.EnableKeyboard then stockHex:EnableKeyboard(on) end
+    local function Close(okay)
+        if okay then
+            if f.apply then f.apply() end
+        elseif f.cancel then
+            f.cancel()
         end
-        f:SetScript("OnShow", function() GameBox(false) end)
-        f:SetScript("OnHide", function() GameBox(true) end)
-        GameBox(false)
-        box:SetSize(78, 20)
-        box:SetFontObject(GameFontHighlightSmall) -- all eight digits fit
-        box:SetPoint("RIGHT", stockHex, "RIGHT", 0, 0)
-        hash:SetPoint("RIGHT", box, "LEFT", -5, 0)
-        -- Under the picker's color square: Copy | Paste side by side, Default under them,
-        -- just over the hex box (a third row would reach up over the square).
-        -- (narrow enough to keep clear of the opacity slider at their left)
-        reset:SetSize(94, 22)
-        reset:SetPoint("BOTTOMRIGHT", box, "TOPRIGHT", 0, 8)
-        paste:SetSize(45, 22)
-        paste:SetPoint("BOTTOMRIGHT", reset, "TOPRIGHT", 0, 4)
-        copy:SetSize(45, 22)
-        copy:SetPoint("RIGHT", paste, "LEFT", -4, 0)
-    else
-        -- An older picker with no hex box of its own: a strip under the window.
-        f:SetSize(316, 36)
-        f:SetPoint("TOP", ColorPickerFrame, "BOTTOM", 0, -2)
-        f:EnableMouse(true)
-        local bg = Fill(f, "BACKGROUND", 0.07, 0.055, 0.04, 0.96)
-        bg:SetAllPoints()
-        Outline(f, f, BRONZE[1] * 0.6, BRONZE[2] * 0.6, BRONZE[3] * 0.6, 1)
-        hash:SetPoint("LEFT", 12, 0)
-        box:SetSize(76, 20)
-        box:SetPoint("LEFT", hash, "RIGHT", 9, 0)
-        copy:SetPoint("LEFT", box, "RIGHT", 12, 0)
-        paste:SetPoint("LEFT", copy, "RIGHT", 4, 0)
-        reset:SetPoint("LEFT", paste, "RIGHT", 4, 0)
+        if SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON then PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON) end
+        f:Hide()
     end
+    -- Okay / Cancel: the game's red buttons, or the panel's own with the dark look.
+    local function Buttons(list, make)
+        local cancel = make(CANCEL or "Cancel", function() Close(false) end)
+        cancel:SetPoint("BOTTOMRIGHT", -40, 12)
+        local okay = make(OKAY or "Okay", function() Close(true) end)
+        okay:SetPoint("RIGHT", cancel, "LEFT", list == dark and -4 or 0, 0)
+        list[#list + 1], list[#list + 2] = cancel, okay
+    end
+    Buttons(blizz, function(text, onClick)
+        local b = TryTemplate("Button", nil, f, "UIPanelButtonTemplate")
+        if not b then return Card(f, text, 154, 22, onClick) end
+        b:SetSize(154, 22)
+        b:SetText(text)
+        b:SetScript("OnClick", onClick)
+        return b
+    end)
+    Buttons(dark, function(text, onClick) return Card(f, text, 150, 22, onClick) end)
 
-    ColorPickerFrame:HookScript("OnHide", function() f:Hide() end)
-    pickerExtras = f
+    function f.Restyle()
+        local isDark = not Stock() or not BrownTone() or not border
+        for _, part in ipairs(blizz) do part:SetShown(not isDark) end
+        for _, part in ipairs(dark) do part:SetShown(isDark) end
+    end
+    local skin = Skin()
+    if skin and skin.EditBox then skin.EditBox(box) end
+
+    sel:SetScript("OnColorSelect", function(_, r, g, b)
+        f.current:SetColorTexture(r, g, b)
+        if f.ready and f.apply then f.apply() end
+    end)
+
+    -- Like the game's: a click anywhere else or Escape cancels.
+    f:SetScript("OnEvent", function(self, event)
+        if event == "PLAYER_REGEN_DISABLED" then
+            self:EnableKeyboard(false) -- (keys can't be let through from here in combat)
+        elseif self:IsShown() and not self:IsMouseOver() then
+            Close(false)
+        end
+    end)
+    f:SetScript("OnKeyDown", function(self, key)
+        if InCombatLockdown() then return end
+        if key == "ESCAPE" then
+            self:SetPropagateKeyboardInput(false)
+            Close(false)
+        else
+            self:SetPropagateKeyboardInput(true)
+        end
+    end)
+    f:SetScript("OnShow", function(self)
+        self:RegisterEvent("GLOBAL_MOUSE_DOWN")
+        self:RegisterEvent("PLAYER_REGEN_DISABLED")
+        if not InCombatLockdown() then
+            self:EnableKeyboard(true)
+            self:SetPropagateKeyboardInput(true)
+        end
+    end)
+    f:SetScript("OnHide", function(self)
+        self:UnregisterEvent("GLOBAL_MOUSE_DOWN")
+        self:UnregisterEvent("PLAYER_REGEN_DISABLED")
+        self.box:ClearFocus()
+        for _, fn in ipairs(pick.hide) do fn() end
+    end)
+    pick.frame = f
     return f
+end
+
+-- Moves the picker to a color (without counting it as picked).
+local function SetPicker(r, g, b, a)
+    local p = Picker()
+    local ready = p.ready
+    p.ready = false
+    p.sel:SetColorRGB(r, g, b)
+    if p.sel.SetColorAlpha then p.sel:SetColorAlpha(a or 1) end
+    p.current:SetColorTexture(r, g, b)
+    p.ready = ready
 end
 
 -- Each opening of the picker is one edit. Opening it for another color while it is still up
 -- ends the one before (its color stays as it was picked so far, already saved as it changed):
--- only the newest edit's callbacks may change a color, so the picker setting itself up for the
--- next color can't paint that color onto the one before, or the one before onto the next.
+-- only the newest edit's callbacks may change a color.
 local pickEdit = 0
 local function PickColor(color, onChange, getDefault)
     pickEdit = pickEdit + 1
-    local edit, ready = pickEdit, false
-    local function Current() return edit == pickEdit and ready end
+    local edit = pickEdit
+    local function Current() return edit == pickEdit end
     -- color = { r, g, b, opacity }; opacity is 1 when it was never set.
     local r0, g0, b0, a0 = color[1], color[2], color[3], color[4] or 1
-    local extras = PickerExtras()
-    extras.color = color
-    extras.default = getDefault
-    extras.resetButton:SetShown(getDefault ~= nil)
-    function extras.sync()
-        if not extras.box:HasFocus() then extras.box:SetText(ColorToHex(color)) end
+    local p = Picker()
+    p.ready = false
+    p.color = color
+    p.default = getDefault
+    p.resetButton:SetShown(getDefault ~= nil)
+    function p.sync()
+        if not p.box:HasFocus() then p.box:SetText(ColorToHex(color)) end
     end
-    function extras.set(r, g, b, a) -- from the hex box or Paste; six-digit hex keeps the opacity
+    function p.set(r, g, b, a) -- from the hex box, Paste or Default; six-digit hex keeps the opacity
         if not Current() then return end
         a = a or color[4] or 1
         SetPicker(r, g, b, a)
         color[1], color[2], color[3], color[4] = r, g, b, a
         onChange()
-        extras.sync()
+        p.sync()
     end
-    local modern = ColorPickerFrame.SetupColorPickerAndShow ~= nil
-    local function Apply()
+    function p.apply()
         if not Current() then return end
-        color[1], color[2], color[3] = ColorPickerFrame:GetColorRGB()
-        if ColorPickerFrame.GetColorAlpha then
-            color[4] = ColorPickerFrame:GetColorAlpha()
-        elseif OpacitySliderFrame then
-            color[4] = 1 - OpacitySliderFrame:GetValue() -- the old picker's slider runs the other way
-        end
+        color[1], color[2], color[3] = p.sel:GetColorRGB()
+        if p.sel.GetColorAlpha then color[4] = p.sel:GetColorAlpha() end
         onChange()
-        extras.sync()
+        p.sync()
     end
-    local function Cancel()
-        if edit ~= pickEdit then return end -- (an edit already replaced by a newer one is kept)
+    function p.cancel()
+        if not Current() then return end
         color[1], color[2], color[3], color[4] = r0, g0, b0, a0
         onChange()
     end
-    if modern then
-        ColorPickerFrame:SetupColorPickerAndShow({
-            r = r0, g = g0, b = b0, hasOpacity = true, opacity = a0,
-            swatchFunc = Apply, opacityFunc = Apply, cancelFunc = Cancel,
-        })
-    else
-        ColorPickerFrame.func, ColorPickerFrame.opacityFunc, ColorPickerFrame.cancelFunc = Apply, Apply, Cancel
-        ColorPickerFrame.hasOpacity, ColorPickerFrame.opacity = true, 1 - a0
-        ColorPickerFrame:SetColorRGB(r0, g0, b0)
-        ColorPickerFrame:Show()
-    end
-    -- Set up: from here on the picker's changes are this color's. Whatever it reported while
-    -- being set up is undone, so this color starts exactly as it was.
-    ready = true
-    if color[1] ~= r0 or color[2] ~= g0 or color[3] ~= b0 then
-        color[1], color[2], color[3], color[4] = r0, g0, b0, a0
-        onChange()
-    end
-    -- Our window sits above a maximized map; keep the picker above our window.
-    ColorPickerFrame:SetFrameStrata("FULLSCREEN_DIALOG")
-    ColorPickerFrame:Raise()
-    extras:Show()
-    extras.sync()
+    p.Restyle()
+    p.original:SetColorTexture(r0, g0, b0)
+    SetPicker(r0, g0, b0, a0)
+    p.ready = true
+    p:Show()
+    p:Raise()
+    p.sync()
 end
 
 -- `getColor` returns the saved { r, g, b } table the swatch edits; `getDefault` (optional) its
@@ -2931,6 +3281,12 @@ local function Section(column, key, title, height, onToggle)
         FN.db.collapsed[key] = (not section:IsCollapsed()) or nil
         onToggle(section)
     end)
+    -- Where the header's top is in the list, held at the top of the view or not (the
+    -- controller's cursor orders the page by this: Gamepad.lua).
+    function header.padTop()
+        local top = header:GetTop()
+        return top and top + (section.pinned or 0)
+    end
     -- Holds the header (and its strip) `delta` lower than its place in the list: at the top of
     -- the list's view while the open section scrolls under it.
     function section:Pin(delta)
@@ -3136,6 +3492,17 @@ local function BuildSettingsPage(columnA, columnB)
                     delta = math.min(math.max(0, scroll - top), math.max(0, room))
                 end
                 section:Pin(delta)
+            end
+        end
+    end
+    -- The bottom of the header (and its strip) held at the top of the list's view, if one is: what
+    -- scrolls under it is hidden there (for the controller's cursor, Gamepad.lua).
+    function FN:PadSettingsCover()
+        for _, list in ipairs({ sectionsA, sectionsB }) do
+            for _, section in ipairs(list) do
+                if (section.pinned or 0) > 0 and not section:IsCollapsed() then
+                    return section.pin:GetBottom()
+                end
             end
         end
     end
@@ -3614,10 +3981,10 @@ local function BuildSettingsPage(columnA, columnB)
         end)
         return b
     end
-    ColorPickerFrame:HookScript("OnHide", function()
+    pick.hide[#pick.hide + 1] = function()
         ForgetIfDefault(pickedNode)
         pickedNode = nil
-    end)
+    end
     -- Reset asks first, in a small box of its own over the button (not the game's popups,
     -- which an addon can leave tainted for the game's own uses).
     -- (on the panel, so it shares its scale; over everything in it)
@@ -4169,51 +4536,24 @@ local function BuildSettingsPage(columnA, columnB)
             b.text:SetText(text)
         end
         local function Choose(v) Cfg()[key] = v; hover = nil; ResyncAll(); LayoutTips() end
+        -- The controller steps through the choices instead of opening the menu (Gamepad.lua).
+        function b.padStep(dir)
+            local list, i = List(), 1
+            for n, e in ipairs(list) do if e[1] == Cfg()[key] then i = n end end
+            Choose(list[(i - 1 + dir) % #list + 1][1])
+        end
         b:SetScript("OnClick", function(self)
-            -- Clicking the button while its menu is open just closes it. (The click itself can
-            -- already have closed the menu by the time we get here: a menu that closed a moment
-            -- ago counts as "was open".)
-            if self.menu and self.menu:IsShown() then
-                self.menu:Hide()
-                self.menu = nil
-                return
+            local items = {}
+            for _, e in ipairs(List()) do
+                items[#items + 1] = { kind = "radio", text = e[2],
+                    checked = function() return Cfg()[key] == e[1] end,
+                    onClick = function() Choose(e[1]) end,
+                    -- Hovering an entry shows it in the preview.
+                    onEnter = function() hover = { key, e[1] }; UpdateTips() end,
+                    onLeave = function() hover = nil; UpdateTips() end }
             end
-            if self.menuClosedAt and GetTime() - self.menuClosedAt < 0.25 then
-                self.menuClosedAt = nil
-                return
-            end
-            if MenuUtil and MenuUtil.CreateContextMenu then
-                self.menu = MenuUtil.CreateContextMenu(self, function(_, root)
-                    if root.SetMinimumWidth then root:SetMinimumWidth(self:GetWidth()) end
-                    for _, e in ipairs(List()) do
-                        local item = root:CreateRadio(e[2], function() return Cfg()[key] == e[1] end,
-                            function() Choose(e[1]) end)
-                        -- Hovering an entry shows it in the preview.
-                        if item and item.SetOnEnter then
-                            item:SetOnEnter(function() hover = { key, e[1] }; UpdateTips() end)
-                            item:SetOnLeave(function() hover = nil; UpdateTips() end)
-                        end
-                    end
-                end)
-                local menu = self.menu
-                -- Opened under the button, as wide as it, rather than wherever the cursor is.
-                if menu and menu.ClearAllPoints then
-                    menu:ClearAllPoints()
-                    menu:SetPoint("TOPLEFT", self, "BOTTOMLEFT", 0, -2)
-                end
-                if menu and menu.HookScript then
-                    menu:HookScript("OnHide", function()
-                        hover = nil
-                        UpdateTips()
-                        if self.menu == menu then self.menu = nil; self.menuClosedAt = GetTime() end
-                    end)
-                end
-            else
-                -- No menu system: step through the choices.
-                local list, i = List(), 1
-                for n, e in ipairs(list) do if e[1] == Cfg()[key] then i = n end end
-                Choose(list[i % #list + 1][1])
-            end
+            FN:OpenMenu(self, items, { minWidth = self:GetWidth(),
+                onClose = function() hover = nil; UpdateTips() end })
         end)
         syncers[#syncers + 1] = Refresh
         return b
@@ -4458,46 +4798,22 @@ local function BuildSettingsPage(columnA, columnB)
             b.text:SetText((wide and pick[3]) or pick[4] or pick[3] or pick[2])
         end
         b.Refresh = Refresh
+        -- The controller steps through the choices instead of opening the menu (Gamepad.lua).
+        function b.padStep(dir)
+            local i = 1
+            for n, e in ipairs(entries) do if e[1] == get() then i = n end end
+            set(entries[(i - 1 + dir) % #entries + 1][1])
+            ResyncAll()
+            Refit()
+        end
         b:SetScript("OnClick", function(self)
-            -- A click while the menu is open (or just closed by this click) only closes it.
-            if self.menu and self.menu:IsShown() then
-                self.menu:Hide()
-                self.menu = nil
-                return
+            local items = {}
+            for _, e in ipairs(entries) do
+                items[#items + 1] = { kind = "radio", text = e[2],
+                    checked = function() return get() == e[1] end,
+                    onClick = function() set(e[1]); ResyncAll(); Refit() end }
             end
-            if self.menuClosedAt and GetTime() - self.menuClosedAt < 0.25 then
-                self.menuClosedAt = nil
-                return
-            end
-            if MenuUtil and MenuUtil.CreateContextMenu then
-                self.menu = MenuUtil.CreateContextMenu(self, function(_, root)
-                    if root.SetMinimumWidth then root:SetMinimumWidth(self:GetWidth()) end
-                    for _, e in ipairs(entries) do
-                        root:CreateRadio(e[2], function() return get() == e[1] end, function()
-                            set(e[1])
-                            ResyncAll()
-                            Refit()
-                        end)
-                    end
-                end)
-                local menu = self.menu
-                if menu and menu.ClearAllPoints then
-                    menu:ClearAllPoints()
-                    menu:SetPoint("TOPLEFT", self, "BOTTOMLEFT", 0, -2)
-                end
-                if menu and menu.HookScript then
-                    menu:HookScript("OnHide", function()
-                        if self.menu == menu then self.menu = nil; self.menuClosedAt = GetTime() end
-                    end)
-                end
-            else
-                -- No menu system: step through the choices.
-                local i = 1
-                for n, e in ipairs(entries) do if e[1] == get() then i = n end end
-                set(entries[i % #entries + 1][1])
-                ResyncAll()
-                Refit()
-            end
+            FN:OpenMenu(self, items, { minWidth = self:GetWidth() })
         end)
         syncers[#syncers + 1] = Refresh
         return b
@@ -5895,6 +6211,7 @@ local function CreateOptions()
 
     settingsScroll = Scroller(pages.Settings)
     settingsScroll:SetAllPoints()
+    settingsScroll.padSettings = true -- (the controller's cursor finds its controls itself: Gamepad.lua)
     columnA = CreateFrame("Frame", nil, settingsScroll.child)
     columnA:SetSize(256, COLUMN_A_HEIGHT)
     columnA:SetPoint("TOPLEFT")

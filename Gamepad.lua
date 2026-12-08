@@ -12,6 +12,10 @@ local _, FN = ...
 --   * There the D-pad moves it (see FN:PadNavRows for the rows; each row goes left to right as
 --     it is on screen; held down, it keeps moving) and A presses what it is on. X sorts, Y opens
 --     or closes the trainers, LB/RB change tabs (their pictures show on what they work).
+--   * On the Settings page the cursor visits every control it shows (SettingsRows): A ticks boxes,
+--     presses buttons, opens and closes sections and picks a switch's part; on a list of choices
+--     A steps to the next one; a slider or number box is taken with A and changed with left and
+--     right (Grab).
 --   * D-pad left from the start of a row hands it back to the game's cursor, where it was. B is
 --     the game's as ever (it closes the map).
 -- While the panel has it, the D-pad, A, X, Y and the bumpers are ours: priority overrides, the way the game binds
@@ -28,6 +32,8 @@ local enterBound = false  -- D-pad right is ours (to come in)
 local navBound = false    -- the D-pad and A are ours (in the panel)
 local DIM = 0.45          -- the quest log while the panel has the cursor
 local StopRepeat          -- (below: ends a held D-pad's moving)
+local grabbed             -- the slider or number box the D-pad's left and right are changing
+local Grabbable, Grab, Adjust, Release -- (below)
 local GOLD = { 1, 0.82, 0 }
 
 -- The controller's picture for a button, as the game's own prompts draw it (for the kind of
@@ -53,9 +59,11 @@ do
     local glow = outline:CreateTexture(nil, "BACKGROUND")
     glow:SetAllPoints()
     glow:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.10)
+    outline.edges = {}
     local function Edge(a, b, horizontal)
         local t = outline:CreateTexture(nil, "BORDER")
         t:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.95)
+        outline.edges[#outline.edges + 1] = t
         t:SetPoint(a)
         t:SetPoint(b)
         if horizontal then t:SetHeight(2) else t:SetWidth(2) end
@@ -72,6 +80,12 @@ do
     fade:SetDuration(0.8)
     fade:SetSmoothing("IN_OUT")
     breathe:Play()
+end
+-- White while a slider or number has the D-pad's left and right (see Grab below), gold otherwise.
+local function TintOutline(white)
+    local r, g, b = GOLD[1], GOLD[2], GOLD[3]
+    if white then r, g, b = 1, 1, 1 end
+    for _, t in ipairs(outline.edges) do t:SetColorTexture(r, g, b, 0.95) end
 end
 local function PlaceOutline(target)
     outline:ClearAllPoints()
@@ -111,18 +125,36 @@ local function Prompt(key, short, text, after)
 end
 local selectPrompt = Prompt("PAD1", "A", "Select")
 local backPrompt = Prompt("PAD2", "B", "Back", selectPrompt.label)
-local function ShowFooter(on)
+-- While a slider or number is being changed: "A Done  < > Adjust".
+local leftPrompt = Prompt("PADDLEFT", "<", "", selectPrompt.label)
+local rightPrompt = Prompt("PADDRIGHT", ">", "Adjust", leftPrompt.icon)
+rightPrompt.icon:ClearAllPoints()
+rightPrompt.icon:SetPoint("LEFT", leftPrompt.icon, "RIGHT", 0, 0)
+local function ShowFooter(on, adjusting)
     if not on then
         footer:Hide()
         return
     end
+    selectPrompt.label:SetText(adjusting and "Done" or "Select")
+    local shown = adjusting and { selectPrompt, leftPrompt, rightPrompt } or { selectPrompt, backPrompt }
+    for _, p in ipairs({ backPrompt, leftPrompt, rightPrompt }) do
+        p.icon:Hide()
+        p.keyText:Hide()
+        p.label:Hide()
+    end
     local width = FOOTER_PAD * 2 - 14
-    for _, p in ipairs({ selectPrompt, backPrompt }) do
+    for _, p in ipairs(shown) do
+        p.keyText:Show()
+        p.label:Show()
         local atlas = FN:PadAtlas(p.key)
         if atlas then p.icon:SetAtlas(atlas) end
         p.icon:SetShown(atlas ~= nil)
         p.keyText:SetText(atlas and "" or p.short) -- (no picture: the button's name)
-        width = width + 32 + 6 + p.label:GetStringWidth() + 14
+        if p == leftPrompt then
+            width = width + 32 -- (its picture only: the right one follows straight on)
+        else
+            width = width + 32 + 6 + p.label:GetStringWidth() + 14
+        end
     end
     footer:SetWidth(width)
     footer:ClearAllPoints()
@@ -177,7 +209,7 @@ end
 local function InList(target, scroll)
     local child = scroll and scroll.child
     local frame = target
-    for _ = 1, 6 do
+    for _ = 1, 10 do
         frame = frame and frame:GetParent()
         if not frame then return false end
         if frame == child then return true end
@@ -199,14 +231,23 @@ local function ShowInList(target, scroll)
     local top, bottom = target:GetTop(), target:GetBottom()
     local sTop, sBottom, cTop = scroll:GetTop(), scroll:GetBottom(), scroll.child:GetTop()
     if not (top and bottom and sTop and sBottom and cTop) then return end
-    local fade = scroll.fadeTop or 0
+    local viewTop = sTop - (scroll.fadeTop or 0)
+    if target.padTop then
+        -- A Settings section's header: where it is in the list, held at the top of the view or not.
+        local natural = target.padTop()
+        if natural then bottom, top = natural - (top - bottom), natural end
+    elseif scroll.padSettings and FN.PadSettingsCover then
+        -- Below the open section's header while it is held at the top: what is under it is hidden.
+        local cover = FN:PadSettingsCover()
+        if cover and cover < viewTop then viewTop = cover end
+    end
     local now, to = scroll:GetVerticalScroll(), nil
     if cTop - top < 70 then
         to = 0
     elseif bottom < sBottom then
         to = now + (sBottom - bottom) + 4
-    elseif top > sTop - fade then
-        to = now - (top - (sTop - fade)) - 4
+    elseif top > viewTop then
+        to = now - (top - viewTop) - 4
     end
     if to and to ~= now then ScrollTo(scroll, to) end
 end
@@ -236,6 +277,75 @@ end
 local function ByLeft(a, b) return (a:GetLeft() or 0) < (b:GetLeft() or 0) end
 -- With the panel closed, the map's button is the one stop (A opens the panel, and the cursor
 -- goes on into it).
+-- The Settings page's controls, found on the page itself (whatever its open section shows), in
+-- rows as they are on screen: each column top to bottom (side by side in the floating window,
+-- one under the other in the docked panel), what sits level in a row together. A slider's row
+-- is its whole line (label, bar, value).
+local PAD_KINDS = { Button = true, CheckButton = true, Slider = true, EditBox = true }
+local function Usable(f)
+    if f.padParts then return false end -- (a switch of several parts: each part is its own stop)
+    if f.IsEnabled and not f:IsEnabled() then return false end
+    return f:IsMouseEnabled() or f.padPart or false
+end
+local function FindControls(root, out)
+    for _, f in ipairs({ root:GetChildren() }) do
+        if f:IsVisible() then
+            local kind = f:GetObjectType()
+            if PAD_KINDS[kind] and Usable(f) then
+                local holder = kind == "Slider" and f:GetParent()
+                out[#out + 1] = (holder and holder.slider == f) and holder or f
+            end
+            if kind ~= "Slider" then FindControls(f, out) end
+        end
+    end
+end
+local function ColumnOf(f, child)
+    for _ = 1, 12 do
+        local parent = f:GetParent()
+        if not parent or parent == child then return f end
+        f = parent
+    end
+    return f
+end
+local function MidOf(f)
+    local top = (f.padTop and f.padTop()) or f:GetTop()
+    return top and top - f:GetHeight() / 2 or 0
+end
+local ROW_SLACK = 8 -- (centres this close count as one row)
+local function SettingsRows(scroll, rows)
+    local found = {}
+    FindControls(scroll.child, found)
+    local columns, columnOf = {}, {}
+    for _, f in ipairs(found) do
+        local col = ColumnOf(f, scroll.child)
+        if not columnOf[col] then
+            columnOf[col] = {}
+            columns[#columns + 1] = col
+        end
+        local list = columnOf[col]
+        list[#list + 1] = f
+    end
+    -- (left to right; one under the other: top to bottom)
+    table.sort(columns, function(a, b)
+        local al, bl = a:GetLeft() or 0, b:GetLeft() or 0
+        if math.abs(al - bl) > 20 then return al < bl end
+        return (a:GetTop() or 0) > (b:GetTop() or 0)
+    end)
+    for _, col in ipairs(columns) do
+        local list = columnOf[col]
+        table.sort(list, function(a, b) return MidOf(a) > MidOf(b) end)
+        local row, rowMid
+        for _, f in ipairs(list) do
+            local mid = MidOf(f)
+            if row and math.abs(mid - rowMid) <= ROW_SLACK then
+                row[#row + 1] = f
+            else
+                row, rowMid = { f }, mid
+                rows[#rows + 1] = row
+            end
+        end
+    end
+end
 local function Rows()
     if not (FN.PadNavRows and FN.MapPanelOpen and FN:MapPanelOpen()) then
         local btn = _G.ForeverNodesWorldMapButton
@@ -243,6 +353,7 @@ local function Rows()
         return {}
     end
     local rows, scroll = FN:PadNavRows()
+    if scroll and scroll.padSettings and scroll.child then SettingsRows(scroll, rows) end
     for _, list in ipairs(rows) do
         if #list > 1 then table.sort(list, ByLeft) end
     end
@@ -453,6 +564,50 @@ end
 Click("ForeverNodesPadPrevTab", function() NextTab(-1) end):RegisterForClicks("AnyDown")
 Click("ForeverNodesPadNextTab", function() NextTab(1) end):RegisterForClicks("AnyDown")
 
+-- A slider or a number box (the Settings page): A takes it, then the D-pad's left and right change
+-- it (held down, it keeps changing), and A again, or up or down, is done with it. The outline
+-- turns white meanwhile, and "A Done  < > Adjust" shows under the panel.
+function Grabbable(t)
+    if not t then return false end
+    if t.slider and t.slider.GetValue then return true end
+    return t.GetObjectType and t:GetObjectType() == "EditBox" and t:IsNumeric() or false
+end
+function Grab(t)
+    grabbed = t
+    TintOutline(true)
+    ShowFooter(true, true)
+end
+function Adjust(dir)
+    local t = grabbed
+    if not t then return end
+    if t.slider then
+        local s = t.slider
+        local lo, hi = s:GetMinMaxValues()
+        local step = s:GetValueStep()
+        if not step or step <= 0 then step = (hi - lo) / 20 end
+        s:SetValue(math.max(lo, math.min(hi, s:GetValue() + dir * step)))
+    else
+        local n = (tonumber(t:GetText()) or 0) + dir * 5
+        t:SetText(tostring(math.max(0, math.min(999, n))))
+    end
+end
+function Release()
+    local t = grabbed
+    if not t then return end
+    grabbed = nil
+    TintOutline(false)
+    if t.slider then
+        -- (a slider that saves when the mouse lets go: saved now)
+        local up = t.slider:GetScript("OnMouseUp")
+        if up then pcall(up, t.slider) end
+    else
+        local apply = t:GetScript("OnEnterPressed")
+        if apply then pcall(apply, t) end
+        t:ClearFocus()
+    end
+    if inPanel then ShowFooter(FN:MapPanelOpen()) end
+end
+
 -- EllesmereUI's Quest Tracker (with its Blizzard Skins+) shows a quest card of its own beside the
 -- quest log instead of the game's quest tooltip (EllesmereUIQuestTracker.ShowQuestCard, standing
 -- beside the log), always on the log's right, where the panel sits. While the panel is open it
@@ -540,6 +695,7 @@ end
 
 local function Leave()
     if not inPanel then return end
+    Release()
     inPanel = false
     StopRepeat()
     ClaimStick(false)
@@ -580,6 +736,10 @@ end
 
 local function Move(dr, dc)
     if not inPanel then return end
+    if grabbed then
+        if dc ~= 0 then Adjust(dc) return end
+        Release() -- (up or down: done with it, and on to the next row)
+    end
     local rows, scroll = Rows()
     local r, c = Locate(rows, current)
     if not r then
@@ -641,7 +801,16 @@ Direction("ForeverNodesPadLeft", 0, -1)
 Direction("ForeverNodesPadRight", 0, 1)
 Click("ForeverNodesPadEnter", Enter)
 Click("ForeverNodesPadPress", function()
-    if inPanel and current and current:IsVisible() then current:Click("LeftButton") end
+    if not (inPanel and current and current:IsVisible()) then return end
+    if grabbed then
+        Release()
+    elseif Grabbable(current) then
+        Grab(current)
+    elseif current.padStep then
+        current.padStep(1) -- (a list of choices: the next one, without opening its menu)
+    else
+        current:Click("LeftButton")
+    end
 end):RegisterForClicks("AnyDown")
 
 -- Tooltips beside the panel. The game opens the quest's tooltip to the right of the quest, which
@@ -710,7 +879,9 @@ local function Watch()
     if inPanel and not usable then Leave() end
     if inPanel then
         local rows, scroll = Rows()
+        if grabbed and grabbed ~= current then Release() end
         if not Locate(rows, current) then -- (the page changed under it, or it went away)
+            Release()
             SetCurrent(rows[1] and rows[1][1], scroll)
         elseif current then
             PlaceOutline(current)

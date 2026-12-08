@@ -115,7 +115,7 @@ Open your world map and the quick tutorial will show you around. Type `/fn help`
 - `/fn style` picks your nearby marker style
 - `/fn version` shows the version and what's new
 
-`/fnodes` and `/forevernodes` work the same as `/fn`.
+`/fnodes` and `/forevernodes` work the same as `/fn`. You can also set a key to open or close the panel in Key Bindings, AddOns, Forever Nodes.
 
 <br>
 

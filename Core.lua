@@ -1526,11 +1526,11 @@ end)
 -- What's new in this version: a second line under the login one, very short and set in a few
 -- spaces so it stands apart from the next addon's line. Shown at the first login
 -- after it changes (a new version or new words), and with /fn version.
-local WHATS_NEW = "Gamepad UI Support + Fixes"
+local WHATS_NEW = "Gamepad UI Fix + Settings on Controller"
 local WHATS_NEW_LOOK = 5 -- (raise it when the line's look changes, so it shows again)
 
 function FN:PrintLogin(always)
-    local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or "1.5.8"
+    local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or "1.5.9"
     -- Logo, gold name, ring-gold version, grey "by", white author, a grey dash, gold /fn,
     -- and the button name fading letter by letter from the logo's lime to its cyan.
     -- The hint names the quickest way in that this player has on screen.

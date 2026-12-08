@@ -1022,49 +1022,48 @@ local function SetupMinimapButton()
         tooltip:AddLine(RMB .. " Options", 1, 1, 1)
     end
 
-    -- Right click: a short menu of the most used settings.
+    -- Right click: a short menu of the most used settings (our own menu, Options.lua FN:OpenMenu).
     local function ShowMenu(owner)
-        if not (MenuUtil and MenuUtil.CreateContextMenu) then
-            FN:ToggleWorldMapIcons() -- no menu system: the old right click
-            return
-        end
         -- The button's hover tooltip would sit next to the menu: hide it while the menu is up.
         if dbicon.tooltip then dbicon.tooltip:Hide() end
         if GameTooltip:IsOwned(owner) then GameTooltip:Hide() end
-        MenuUtil.CreateContextMenu(owner, function(_, root)
-            root:CreateTitle("|cffffd100Forever Nodes|r")
-            root:CreateDivider()
-
-            local icons = root:CreateButton("Icons")
-            for _, entry in ipairs({ { "worldmap", "World map" }, { "minimap", "Minimap" } }) do
-                icons:CreateCheckbox(entry[2], function() return db[entry[1]] end, function()
+        local icons, tips, panel = {}, {}, {}
+        for _, entry in ipairs({ { "worldmap", "World map" }, { "minimap", "Minimap" } }) do
+            icons[#icons + 1] = { kind = "check", text = entry[2],
+                checked = function() return db[entry[1]] end,
+                onClick = function()
                     db[entry[1]] = not db[entry[1]]
                     FN:Refresh()
                     if FN.RefreshOptions then FN:RefreshOptions() end
-                end)
-            end
-
-            local tips = root:CreateButton("Tooltips")
-            for _, entry in ipairs({ { "world", "World map" }, { "minimap", "Minimap" }, { "overworld", "Overworld" } }) do
-                tips:CreateCheckbox(entry[2], function() return FN:TipCfg(entry[1]).on end, function()
+                end }
+        end
+        for _, entry in ipairs({ { "world", "World map" }, { "minimap", "Minimap" }, { "overworld", "Overworld" } }) do
+            tips[#tips + 1] = { kind = "check", text = entry[2],
+                checked = function() return FN:TipCfg(entry[1]).on end,
+                onClick = function()
                     local cfg = FN:TipCfg(entry[1])
                     cfg.on = not cfg.on
                     if entry[1] == "world" then FN:Refresh() end
                     if FN.RefreshOptions then FN:RefreshOptions() end
-                end)
-            end
-
-            local panel = root:CreateButton("Panel")
-            for _, entry in ipairs({ { true, "Docked to world map" }, { false, "Floating panel" } }) do
-                panel:CreateRadio(entry[2], function() return (db.dock and true or false) == entry[1] end, function()
+                end }
+        end
+        for _, entry in ipairs({ { true, "Docked to world map" }, { false, "Floating panel" } }) do
+            panel[#panel + 1] = { kind = "radio", text = entry[2],
+                checked = function() return (db.dock and true or false) == entry[1] end,
+                onClick = function()
                     db.dock = entry[1]
                     if FN.DockSettingChanged then FN:DockSettingChanged() end
                     if FN.RefreshOptions then FN:RefreshOptions() end
-                end)
-            end
-
-            root:CreateButton("Settings", function() FN:OpenToSettings() end)
-        end)
+                end }
+        end
+        FN:OpenMenu(owner, {
+            { kind = "title", text = "|cffffd100Forever Nodes|r" },
+            { kind = "divider" },
+            { kind = "submenu", text = "Icons", items = icons },
+            { kind = "submenu", text = "Tooltips", items = tips },
+            { kind = "submenu", text = "Panel", items = panel },
+            { kind = "button", text = "Settings", onClick = function() FN:OpenToSettings() end },
+        }, { atCursor = true })
     end
     broker = ldb:NewDataObject(ADDON, {
         type = "launcher",

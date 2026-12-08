@@ -1,3 +1,23 @@
+## 1.5.9
+
+**New**
+
+- The Settings page works with a controller (Gamepad UI). The D-pad moves through every control: A ticks boxes, presses buttons and opens sections, and on a list of choices A steps to the next one. For a slider or number box, A takes it, left and right change it, and A again is done.
+
+**Changes**
+
+- The minimap button's right-click menu and the dropdowns in Settings are Forever Nodes' own menus now. They look and work like the game's.
+- Color swatches open Forever Nodes' own color picker, laid out like the game's, with a dark look for EllesmereUI and the Dark theme.
+
+**Fixes**
+
+- With the Gamepad UI, the "AddOn 'ForeverNodes' tried to call the protected function" popup no longer comes up after leaving the world map. It came from the game's own menus and color picker being opened from Forever Nodes. Thanks to crisoliv and alziIIa for the error logs.
+- With Nearby set to Difficulty colors, the nearby circle no longer throws a Lua error. Thanks to UnicornVibing for the fix.
+
+**Known issue**
+
+- With OpenMap, the world map icons don't show on OpenMap's map while you're in combat (it switches to its own view then). They're back as soon as the fight ends. A fix is on the way.
+
 ## 1.5.8
 
 **New**
