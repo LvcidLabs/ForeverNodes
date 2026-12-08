@@ -481,7 +481,7 @@ local function StylePin(pin)
         pin.icon:Hide()
         local skillColor
         local skill = node.skill and node.skill > 0 and EffectiveSkill(node.kind)
-        if skill then skillColor = { FN:DifficultyColor(skill, node.skill) } end
+        if skill then local r, g, b = FN:DifficultyColor(skill, node.skill); skillColor = { r, g, b } end
         FN:DrawMarker(pin, color, nil, FN:NodeColor(node), skillColor)
         return
     end
