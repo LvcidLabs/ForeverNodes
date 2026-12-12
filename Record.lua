@@ -285,6 +285,11 @@ function FN:LoadRecorded()
         local into = info.id and herbOrOre[info.id] or poolID and keyByID[poolID]
         if info.kind == "fish" and info.id and herbOrOre[info.id] then
             db.recordedNodes[key], db.recordedPoints[key] = nil, nil
+        elseif (info.kind == "herb" or info.kind == "ore") and not info.id then
+            -- A herb or ore known by name alone: the name was whatever was under the cursor, like
+            -- a creature killed beside the node (1.5.9 and before; a real node has its ID).
+            if FN.enabled then FN.enabled[key] = nil end
+            db.recordedNodes[key], db.recordedPoints[key] = nil, nil
         elseif into and into ~= key then
             -- A type recorded as new that the bundled list has since added (Marefoil, Greater
             -- Sagefish School): its spots move to the bundled type, and its tick with them.
@@ -344,7 +349,9 @@ local LIST_NAMES = { fish = "Fishing", herb = "Herbalism", ore = "Mining" }
 local TYPE_WORDS = { fish = "pool", herb = "herb", ore = "ore" }
 local function RecordSpot(key, name, objectID, kind, x, y, mapID)
     local db = FN.db
-    x, y = math.floor(x * 1000 + 0.5) / 1000, math.floor(y * 1000 + 0.5) / 1000
+    -- (a pool's place is worked out from the cast, so it is kept no finer than it is known)
+    local steps = kind == "fish" and 1000 or 100000
+    x, y = math.floor(x * steps + 0.5) / steps, math.floor(y * steps + 0.5) / steps
 
     local isNewType = false
     if not FN.byKey[key] then
@@ -549,30 +556,32 @@ local function GatherKeyForName(name, kind)
     return nil
 end
 
--- The node being gathered from: the soft-interact target's name and object ID, if the game shares them.
+-- The node being gathered from: the soft-interact target's name and object ID, if the game shares
+-- them. Nothing when that target is a creature or a player, as beside a node it may be.
 local function InteractTarget()
-    local name = UnitExists and UnitExists("softinteract") and UnitName("softinteract")
     local guid = UnitGUID and UnitGUID("softinteract")
-    local id
-    if guid and not IsSecret(guid) then
-        local unitType, _, _, _, _, objectID = strsplit("-", guid)
-        if unitType == "GameObject" then id = tonumber(objectID) end
-    end
+    if not guid or IsSecret(guid) then return nil end
+    local unitType, _, _, _, _, objectID = strsplit("-", guid)
+    if unitType ~= "GameObject" then return nil end
+    local name = UnitName("softinteract")
     if name and IsSecret(name) then name = nil end
-    return name, id
+    return name, tonumber(objectID)
 end
 
--- The game object the loot came out of, or nil.
+-- The game object the loot came out of, or nil; and whether it came out of something else
+-- instead (a creature killed beside the node).
 local function LootObject()
     if not (GetNumLootItems and GetLootSourceInfo) then return nil end
+    local other = false
     for slot = 1, GetNumLootItems() do
         local guid = GetLootSourceInfo(slot)
         if guid and not IsSecret(guid) then
             local unitType, _, _, _, _, id = strsplit("-", guid)
             if unitType == "GameObject" then return tonumber(id) end
+            other = true
         end
     end
-    return nil
+    return nil, other
 end
 
 local gather -- the gather in progress: { kind, at, x, y, mapID, name, id }
@@ -584,12 +593,12 @@ local function StartGather(kind)
         return
     end
     local name, id = InteractTarget()
-    -- When the game hides the node's own name (as in combat), the last tooltip's. One seen over
-    -- the world is the node's own; one over a window (a button, an addon's list) is only trusted
-    -- to pick a type the list already has (see FinishGather).
+    -- When the game hides the node's own name (as in combat), the last tooltip's. It may be
+    -- anything (a creature, a button, an addon's list), so it is only trusted to pick a type the
+    -- list already has (see FinishGather).
     local fromTooltip = false
     if not name and hoveredName and hoveredAt and GetTime() - hoveredAt < 10 then
-        name, fromTooltip = hoveredName, not hoveredInWorld
+        name, fromTooltip = hoveredName, true
     end
     gather = { kind = kind, at = GetTime(), x = x, y = y, mapID = mapID, name = name, id = id,
         fromTooltip = fromTooltip, combat = InCombatLockdown and InCombatLockdown() or false }
@@ -598,13 +607,18 @@ end
 
 local function FinishGather()
     local g = gather
+    local looted, other = LootObject()
+    if other then
+        Debug("loot came from something else than the node: not recorded")
+        return -- (the node's own may still come)
+    end
     gather = nil
-    local id = LootObject() or g.id
+    local id = looted or g.id
     local key = (id and gatherKeyByID[id]) or GatherKeyForName(g.name, g.kind)
     if not key then
         -- A herb or ore the list does not have: a new type, named from the game if possible. Never
-        -- from a tooltip's name (it may not be the node's, like a settings button's "Default
-        -- color" during a gather in combat): without the node's own name or ID it is not recorded.
+        -- from a tooltip's name (it may not be the node's, like a spider's beside it, or a settings
+        -- button's "Default color"): without the node's own name or ID it is not recorded.
         local name = not g.fromTooltip and g.name or nil
         if not (id or name) then
             Debug("gather not recorded: could not tell which node it was" .. (g.combat and " (in combat)" or ""))

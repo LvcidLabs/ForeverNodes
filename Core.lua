@@ -117,6 +117,7 @@ FN.defaults = {
     scale = 1,       -- floating options window scale
     dockScale = 1,   -- docked panel scale (its own, so the two never mix)
     dock = true,     -- the world map button opens the options as a side panel in the quest log's place
+    closeWithMap = false, -- closing the map turns the side panel off too (else it is back with the map)
     colors = {
         herb = { 0.435, 0.796, 0.161 }, -- lime
         ore  = { 0.62, 0.71, 0.80 }, -- steel
@@ -1526,11 +1527,11 @@ end)
 -- What's new in this version: a second line under the login one, very short and set in a few
 -- spaces so it stands apart from the next addon's line. Shown at the first login
 -- after it changes (a new version or new words), and with /fn version.
-local WHATS_NEW = "Gamepad UI Fix + Settings on Controller"
+local WHATS_NEW = "Close Panel with Map option + Fake Node Fix"
 local WHATS_NEW_LOOK = 5 -- (raise it when the line's look changes, so it shows again)
 
 function FN:PrintLogin(always)
-    local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or "1.5.9"
+    local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or "1.5.10"
     -- Logo, gold name, ring-gold version, grey "by", white author, a grey dash, gold /fn,
     -- and the button name fading letter by letter from the logo's lime to its cyan.
     -- The hint names the quickest way in that this player has on screen.

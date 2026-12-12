@@ -1,3 +1,22 @@
+## 1.5.10
+
+**New**
+
+- "Close the panel with the map" (Settings > Interface > Panel, off by default). With it on, closing the world map also closes the panel, so the map next opens on your quests, or on just the map if you keep the quest log closed. Thanks to dd33b for the idea.
+
+**Changes**
+
+- New herb and vein spots are saved more precisely.
+
+**Fixes**
+
+- Pressing L with the panel open switches to the quest log without the whole map reloading.
+- Looting a creature right after starting to mine or pick a herb no longer adds the creature to your list as a new node. Fake herbs and veins already added this way are removed the next time you log in. Thanks to liljahyskaris for the report.
+
+**Known issue**
+
+- With OpenMap, the world map icons don't show on OpenMap's map while you're in combat (it switches to its own view then). They're back as soon as the fight ends. A fix is on the way.
+
 ## 1.5.9
 
 **New**

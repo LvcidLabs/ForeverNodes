@@ -5158,9 +5158,17 @@ local function BuildSettingsPage(columnA, columnB)
     local uiPage = page
 
     local panelTitle = SubHead(page, "Panel")
+    local closeBox
+    local function SyncCloseBox() -- (a floating panel has no map to close with)
+        closeBox:SetEnabled(db.dock and true or false)
+        closeBox:SetAlpha(db.dock and 1 or 0.4)
+    end
     local dockBox = Check(page, "Panel docked to world map", Bool("dock", function()
         FN:DockSettingChanged()
+        SyncCloseBox()
     end))
+    closeBox = Check(page, "Close the panel with the map", Bool("closeWithMap", function() end))
+    syncers[#syncers + 1] = SyncCloseBox
     local dockHint = Label(page, "GameFontDisableSmall", "(Uncheck for floating panel)")
     dockHint:SetTextColor(0.42, 0.42, 0.42)
 
@@ -5248,6 +5256,7 @@ local function BuildSettingsPage(columnA, columnB)
         dockHint:ClearAllPoints()
         dockHint:SetPoint("TOPLEFT", IND + (Stock() and 29 or 21), -(y - GAP - 2))
         y = y + 8
+        At(closeBox, 20)
 
         y = themeTitle.Place(y, true)
         PlaceRow(themeCards, TONES, y, width, db.tone, true, IND, 6)
@@ -6297,6 +6306,18 @@ local function RestorePanel()
     OpenPanel()
 end
 
+-- "Close the panel with the map": the map was closed, so the panel is turned off as if by its
+-- button. The player's own quest log setting is handed back with it, and the game reads that as
+-- the map next opens: on the quest log, or on the map alone. Not when the map is only out of
+-- sight with the rest of the interface (Alt-Z).
+local function CloseWithMap()
+    if not FN.db.closeWithMap or not State().open then return end
+    if WorldMapFrame and WorldMapFrame:IsShown() then return end
+    State().open = false
+    SyncQuestLogSetting()
+    if covering then Cover(false) end
+end
+
 -- Re-fits the window after its scale or the map changes. A side panel closes with
 -- the map, and when the map goes full screen (it is remembered, not forgotten).
 function FN:UpdateDock()
@@ -6424,6 +6445,7 @@ end
 -- Called once at login: keeps the side panel in step with the map and the quest log.
 function FN:SetupMapPanel()
     local map = WorldMapFrame
+    CloseWithMap() -- logged out or reloaded with the panel up: the map closed then too
     -- Borrowed again for a panel left in use (it was handed back at logout), or handed back
     -- after a crash.
     SyncQuestLogSetting()
@@ -6570,6 +6592,9 @@ function FN:SetupMapPanel()
         settled = false
         peeking = false
         SyncQuestLogSetting()
+        -- A frame later: L with the panel up closes the map and opens it again at once, for the
+        -- quest log, and that is not closing it.
+        C_Timer.After(0, CloseWithMap)
     end)
     local busy = false
     local function CanAct() return not InCombatLockdown() end -- addons cannot open or close the map in combat
@@ -6594,6 +6619,41 @@ function FN:SetupMapPanel()
                 -- the map as it is. M closes it.
                 HideUIPanel(map)
             end
+        end)
+    end
+
+    -- L with the panel up. The quest log is open under the panel, so the game's own L would close
+    -- the map, to be opened again for the quest log (below): everything on it loads again. So while
+    -- the panel is up the key is ours, and only brings the quest log out from under the panel. Not
+    -- in combat (keys can't be changed then: the game's own way stays), nor with the Gamepad UI.
+    do
+        local key = CreateFrame("Button", "ForeverNodesQuestLogKey", UIParent)
+        key:SetSize(1, 1)
+        key:SetPoint("TOPLEFT", -10, 10)
+        key:EnableMouse(false)
+        key:RegisterForClicks("AnyDown")
+        key:SetScript("OnClick", function()
+            if covering and DockedShown() then ClosePanel("peek") end
+        end)
+        local ours, taken = "", false -- the keys taken ("" for none); what was asked for last
+        local function Take(want)
+            if want == taken or InCombatLockdown() then return end
+            taken = want
+            local keys = want and { GetBindingKey("TOGGLEQUESTLOG") } or {}
+            local now = table.concat(keys, " ")
+            if now == ours then return end
+            ours = now
+            ClearOverrideBindings(key)
+            for _, k in ipairs(keys) do SetOverrideBindingClick(key, false, k, "ForeverNodesQuestLogKey", "LeftButton") end
+        end
+        map:HookScript("OnUpdate", function()
+            Take((not FN.padUI and covering and DockedShown() and log:IsShown()) and true or false)
+        end)
+        map:HookScript("OnHide", function() Take(false) end)
+        key:RegisterEvent("PLAYER_REGEN_DISABLED") -- (just before keys are locked)
+        key:RegisterEvent("UPDATE_BINDINGS")
+        key:SetScript("OnEvent", function(_, event)
+            if event == "PLAYER_REGEN_DISABLED" then Take(false) else taken = nil end -- (looked up again)
         end)
     end
 
