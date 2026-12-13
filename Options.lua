@@ -3958,6 +3958,7 @@ local function BuildSettingsPage(columnA, columnB)
         fs:SetJustifyH("LEFT")
         if fs.SetWordWrap then fs:SetWordWrap(false) end
         function b.Sync()
+            if node.recorded then fs:SetText(node.name) end
             local c = FN:NodeColor(node)
             chip:SetColorTexture(c[1], c[2], c[3], 1)
         end

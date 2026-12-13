@@ -60,6 +60,18 @@ local function IsSecret(value)
     return issecretvalue ~= nil and issecretvalue(value)
 end
 
+local function ObjectID(guid)
+    if IsSecret(guid) or type(guid) ~= "string" then return nil end
+    local kind, _, _, _, _, id = strsplit("-", guid)
+    id = tonumber(id)
+    if kind == "GameObject" and id and id > 0 then return id end
+end
+
+local function ReadableName(name)
+    if not IsSecret(name) and type(name) == "string" and name:find("%S")
+        and name ~= UNKNOWN and name ~= UNKNOWNOBJECT then return name end
+end
+
 -- Whether the cursor is over the game world itself (a herb, vein or pool), not over a window,
 -- the minimap or an addon's panel. A tooltip shown over the world names the object pointed
 -- at; one over a window may be a label in a list (like Forever Fishing's nearby pools).
@@ -76,17 +88,30 @@ end
 
 -- The last tooltip title seen, and whether it was over the world (see above).
 local hoveredName, hoveredAt, hoveredInWorld
+local tipName, tipID, tipAt
 local OnTooltipRead -- set further down: remembers the tooltip if it names a pool
-local function NoteHovered(title)
-    if title and not IsSecret(title) and title ~= "" then
-        -- A world object's tooltip (the game's own, sent only for objects in the world).
-        hoveredName, hoveredAt, hoveredInWorld = title, GetTime(), true
-        if OnTooltipRead then OnTooltipRead() end
-    end
+local function ReadableTable(t)
+    return not IsSecret(t) and type(t) == "table" and not (issecrettable and issecrettable(t))
 end
 if TooltipDataProcessor and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Object then
-    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Object, function(_, data)
-        NoteHovered(data and data.lines and data.lines[1] and data.lines[1].leftText)
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Object, function(tip, data)
+        if not tip or tip ~= GameTooltip or (tip.IsForbidden and tip:IsForbidden()) then return end
+        if not ReadableTable(data) then return end
+        if tip.GetPrimaryTooltipData then
+            local primary = tip:GetPrimaryTooltipData()
+            if not ReadableTable(primary) or primary ~= data then return end
+        end
+        if not ReadableTable(data.lines) or not ReadableTable(data.lines[1]) then return end
+        local title = ReadableName(data.lines[1].leftText)
+        if not title then return end
+        hoveredName, hoveredAt, hoveredInWorld = title, GetTime(), true
+        if OnTooltipRead then OnTooltipRead() end
+        -- Only an identified object tooltip can name a discovery. Keep it
+        -- separate from the unverified first line polled by ReadTooltip.
+        if IsSecret(data.guid) then return end
+        local id = ObjectID(data.guid)
+        if not data.guid and not IsSecret(data.id) then id = data.id end
+        if type(id) == "number" and id > 0 then tipName, tipID, tipAt = title, id, hoveredAt end
     end)
 end
 
@@ -97,7 +122,7 @@ local function ReadTooltip()
     if not (GameTooltip and GameTooltip:IsShown()) then return end
     local line = GameTooltipTextLeft1
     local text = line and line:GetText()
-    if text and not IsSecret(text) and text ~= "" then
+    if not IsSecret(text) and text and text ~= "" then
         hoveredName, hoveredAt, hoveredInWorld = text, GetTime(), MouseOverWorld()
         if OnTooltipRead then OnTooltipRead() end
     end
@@ -197,7 +222,7 @@ local NEW_TYPE_ICONS = { fish = "Fish\\Fishhook", herb = "Herb\\peacebloom", ore
 local function EnsureNode(key, name, kind)
     if FN.byKey[key] then return false end
     kind = kind or "fish"
-    local node = { key = key, kind = kind, name = name, icon = FN.MEDIA .. NEW_TYPE_ICONS[kind], skill = 0 }
+    local node = { key = key, kind = kind, name = name, icon = FN.MEDIA .. NEW_TYPE_ICONS[kind], skill = 0, recorded = true }
     FN.nodes[#FN.nodes + 1] = node
     FN.byKey[key] = node
     FN.points[key] = FN.points[key] or {}
@@ -353,15 +378,25 @@ local function RecordSpot(key, name, objectID, kind, x, y, mapID)
     local steps = kind == "fish" and 1000 or 100000
     x, y = math.floor(x * steps + 0.5) / steps, math.floor(y * steps + 0.5) / steps
 
-    local isNewType = false
+    local isNewType, renamed = false, false
     if not FN.byKey[key] then
-        name = name or ((kind == "fish" and "Fishing Pool " or "Unknown Node ") .. tostring(objectID or "?"))
+        if not name then
+            local label = kind == "fish" and "Fishing Pool" or UNKNOWNOBJECT or "Unknown Node"
+            name = label .. " " .. tostring(objectID or "?")
+        end
         db.recordedNodes[key] = { name = name, id = objectID, kind = kind }
         isNewType = EnsureNode(key, name, kind)
         -- Found by gathering it, so it is wanted: ticked straight away.
         if isNewType then
             FN.enabled[key] = true
             if ForeverNodesCharDB and type(ForeverNodesCharDB.known) == "table" then ForeverNodesCharDB.known[key] = true end
+        end
+    elseif kind ~= "fish" and name and FN.byKey[key].recorded then
+        -- A later gather can identify the object even at an already known spot.
+        local saved = db.recordedNodes[key]
+        if saved and saved.id == objectID and saved.kind == kind and saved.name ~= name then
+            saved.name, FN.byKey[key].name = name, name
+            renamed = true
         end
     end
     local node = FN.byKey[key]
@@ -372,6 +407,7 @@ local function RecordSpot(key, name, objectID, kind, x, y, mapID)
         FN.points[key][mapID] = known
     end
     if HasPointNear(known, x, y) then
+        if renamed and FN.RefreshOptions then FN:RefreshOptions() end
         Debug(("%s here is already on the map"):format(node.name))
         return
     end
@@ -539,7 +575,7 @@ FN.gatherKeyByID = gatherKeyByID
 
 -- The gathering spell (any rank) -> "herb" or "ore", by its name, as ranks differ.
 local function GatherKind(spellID)
-    if not spellID or IsSecret(spellID) or not (C_Spell and C_Spell.GetSpellName) then return nil end
+    if IsSecret(spellID) or not spellID or not (C_Spell and C_Spell.GetSpellName) then return nil end
     local name = C_Spell.GetSpellName(spellID)
     if not name then return nil end
     if name == C_Spell.GetSpellName(2366) then return "herb" end -- Herb Gathering
@@ -548,24 +584,45 @@ local function GatherKind(spellID)
 end
 
 -- A node of `kind` by its shown name, or nil.
-local function GatherKeyForName(name, kind)
+local function GatherKeyForName(name, kind, bundledOnly)
     if not name then return nil end
     for _, node in ipairs(FN.nodes) do
-        if node.kind == kind and node.name == name then return node.key end
+        if node.kind == kind and node.name == name and not (bundledOnly and node.recorded) then return node.key end
     end
     return nil
 end
 
--- The node being gathered from: the soft-interact target's name and object ID, if the game shares
--- them. Nothing when that target is a creature or a player, as beside a node it may be.
-local function InteractTarget()
-    local guid = UnitGUID and UnitGUID("softinteract")
-    if not guid or IsSecret(guid) then return nil end
-    local unitType, _, _, _, _, objectID = strsplit("-", guid)
-    if unitType ~= "GameObject" then return nil end
-    local name = UnitName("softinteract")
-    if name and IsSecret(name) then name = nil end
-    return name, tonumber(objectID)
+-- Use a localized name only when it belongs to the object we actually looted.
+local function GatherName(g, guid, id)
+    if g.guid == guid and g.name then return g.name end
+    -- Some clients cannot resolve a GameObject by GUID, especially after despawning.
+    if UnitNameFromGUID then
+        local ok, name = pcall(UnitNameFromGUID, guid)
+        if ok and ReadableName(name) then return name end
+    end
+    if id == tipID and GetTime() - tipAt < GATHER_WINDOW then return tipName end
+end
+
+local function GatherType(g, guid, id)
+    -- An unverified title can only identify a type already on the list.
+    if not id then return GatherKeyForName(g.tooltip, g.kind) end
+    local known = gatherKeyByID[id]
+    local key = known or ("gather_" .. id)
+    local node = FN.byKey[key]
+    if node then
+        if node.kind ~= g.kind then return nil end
+        if not node.recorded then return key end -- keep bundled data as supplied
+    end
+    local name = GatherName(g, guid, id)
+    if not node and not known then
+        -- New IDs can belong to a bundled type. Keep distinct discoveries
+        -- separate even when their localized names happen to match.
+        key = GatherKeyForName(name, g.kind, true) or key
+    elseif not node and not name then
+        -- No name yet: turn the existing key into a temporary display label.
+        name = key:gsub("_", " "):gsub("%f[%a]%a", string.upper)
+    end
+    return key, name
 end
 
 -- The game object the loot came out of, or nil; and whether it came out of something else
@@ -575,33 +632,35 @@ local function LootObject()
     local other = false
     for slot = 1, GetNumLootItems() do
         local guid = GetLootSourceInfo(slot)
-        if guid and not IsSecret(guid) then
-            local unitType, _, _, _, _, id = strsplit("-", guid)
-            if unitType == "GameObject" then return tonumber(id) end
+        if not IsSecret(guid) and guid then
+            if ObjectID(guid) then return guid end
             other = true
         end
     end
     return nil, other
 end
 
-local gather -- the gather in progress: { kind, at, x, y, mapID, name, id }
+local gather -- the gather in progress, including its spellcast GUID when available
 
-local function StartGather(kind)
+local function SameCast(castGUID, spellID)
+    if not gather or GetTime() - gather.at >= GATHER_WINDOW then return false end
+    if castGUID and gather.castGUID then return castGUID == gather.castGUID end
+    return GatherKind(spellID) == gather.kind
+end
+
+local function StartGather(kind, castGUID, succeeded)
     local x, y, mapID = HBD:GetPlayerZonePosition()
     if not (x and y and mapID) then
         Debug("gather not recorded: the game gave no map position here")
         return
     end
-    local name, id = InteractTarget()
-    -- When the game hides the node's own name (as in combat), the last tooltip's. It may be
-    -- anything (a creature, a button, an addon's list), so it is only trusted to pick a type the
-    -- list already has (see FinishGather).
-    local fromTooltip = false
-    if not name and hoveredName and hoveredAt and GetTime() - hoveredAt < 10 then
-        name, fromTooltip = hoveredName, true
-    end
-    gather = { kind = kind, at = GetTime(), x = x, y = y, mapID = mapID, name = name, id = id,
-        fromTooltip = fromTooltip, combat = InCombatLockdown and InCombatLockdown() or false }
+    local guid = UnitGUID and UnitGUID("softinteract")
+    if not ObjectID(guid) then guid = nil end
+    local name = guid and ReadableName(UnitName("softinteract"))
+    local tooltip = hoveredName and GetTime() - hoveredAt < 10 and hoveredName or nil
+    gather = { kind = kind, castGUID = castGUID, succeeded = succeeded, at = GetTime(),
+        x = x, y = y, mapID = mapID, name = name, guid = guid, tooltip = tooltip,
+        combat = InCombatLockdown and InCombatLockdown() or false }
     Debug(("%s gather seen%s"):format(kind, name and (": " .. name) or ""))
 end
 
@@ -612,30 +671,26 @@ local function FinishGather()
         Debug("loot came from something else than the node: not recorded")
         return -- (the node's own may still come)
     end
-    gather = nil
-    local id = looted or g.id
-    local key = (id and gatherKeyByID[id]) or GatherKeyForName(g.name, g.kind)
+    -- If loot arrived first, consume this cast's later success without starting a second gather.
+    if g.succeeded then gather = nil else g.looted = true end
+    local guid = looted or g.guid
+    local id = ObjectID(guid)
+    local key, name = GatherType(g, guid, id)
     if not key then
-        -- A herb or ore the list does not have: a new type, named from the game if possible. Never
-        -- from a tooltip's name (it may not be the node's, like a spider's beside it, or a settings
-        -- button's "Default color"): without the node's own name or ID it is not recorded.
-        local name = not g.fromTooltip and g.name or nil
-        if not (id or name) then
-            Debug("gather not recorded: could not tell which node it was" .. (g.combat and " (in combat)" or ""))
-            return
-        end
-        key = id and ("gather_" .. id) or ("gather_" .. name:lower():gsub("[^%a%d]+", "_"))
-        if FN.byKey[key] and FN.byKey[key].kind ~= g.kind then return end
-        g.name = name
+        Debug("gather not recorded: could not tell which node it was" .. (g.combat and " (in combat)" or ""))
+        return
     end
-    RecordSpot(key, g.name, id, g.kind, g.x, g.y, g.mapID)
+    RecordSpot(key, name, id, g.kind, g.x, g.y, g.mapID)
 end
 
 local gatherEvents = CreateFrame("Frame")
-gatherEvents:RegisterEvent("UNIT_SPELLCAST_START")
-gatherEvents:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+gatherEvents:RegisterUnitEvent("UNIT_SPELLCAST_START", "player")
+gatherEvents:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+gatherEvents:RegisterUnitEvent("UNIT_SPELLCAST_INTERRUPTED", "player")
+gatherEvents:RegisterUnitEvent("UNIT_SPELLCAST_FAILED", "player")
+gatherEvents:RegisterUnitEvent("UNIT_SPELLCAST_FAILED_QUIET", "player")
 gatherEvents:RegisterEvent("LOOT_READY")
-gatherEvents:SetScript("OnEvent", function(_, event, unit, _, spellID)
+gatherEvents:SetScript("OnEvent", function(_, event, _, castGUID, spellID)
     local db = FN.db
     if not db then return end
     -- Herbs and ore each have their own "record" setting.
@@ -643,12 +698,26 @@ gatherEvents:SetScript("OnEvent", function(_, event, unit, _, spellID)
         return (kind == "herb" and db.recordHerb) or (kind == "ore" and db.recordOre) or false
     end
     if event == "LOOT_READY" then
-        if gather and GetTime() - gather.at < GATHER_WINDOW and Records(gather.kind) then FinishGather() end
+        if gather and not gather.looted and GetTime() - gather.at < GATHER_WINDOW and Records(gather.kind) then
+            FinishGather()
+        end
         return
     end
-    if unit ~= "player" then return end
+    if IsSecret(castGUID) then castGUID = nil end
+    local succeeded = event == "UNIT_SPELLCAST_SUCCEEDED"
+    if not succeeded and event ~= "UNIT_SPELLCAST_START" then
+        -- A failed attempt must not claim the next chest as a herb or vein.
+        if SameCast(castGUID, spellID) then gather = nil end
+        return
+    end
+    if succeeded and SameCast(castGUID, spellID) then
+        -- Keep the start's target and position until the loot arrives.
+        if gather.looted then gather = nil else gather.succeeded = true end
+        return
+    end
     local kind = GatherKind(spellID)
-    if not kind or not Records(kind) then return end
-    -- The cast's start is when the node is still targeted; its success confirms it.
-    if event == "UNIT_SPELLCAST_START" or not gather then StartGather(kind) end
+    if not kind then return end
+    -- A new attempt replaces any unfinished one, even if its position is unavailable.
+    gather = nil
+    if Records(kind) then StartGather(kind, castGUID, succeeded) end
 end)
