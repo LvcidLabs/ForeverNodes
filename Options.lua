@@ -5149,6 +5149,7 @@ local function BuildSettingsPage(columnA, columnB)
         if LayoutMarkers then LayoutMarkers() end
     end
     syncers[#syncers + 1] = function()
+        sample.node = SampleNode()
         LayoutMarkers()
         FN:MarkerPreview()
     end
@@ -6697,10 +6698,6 @@ function FN:DockSettingChanged()
     end
 end
 
-function FN:RefreshOptions()
-    if frame and frame:IsShown() then SyncAll() end
-end
-
 -- The window's own close button.
 function FN:CloseWindow()
     if frame.docked then
@@ -7066,7 +7063,9 @@ local function DrawSample(choice)
 end
 
 local function PaintChoices()
+    local node = SampleNode()
     for _, choice in ipairs(picker.choices) do
+        choice.sample.node = node
         local on = picker.selected == choice.key
         for _, edge in ipairs(choice.edges) do
             if on then
@@ -7080,19 +7079,25 @@ local function PaintChoices()
     end
 end
 
+function FN:RefreshOptions()
+    if frame and frame:IsShown() then SyncAll() end
+    -- A profession can change while /fn style is open on its own.
+    if picker and picker:IsShown() then PaintChoices() end
+end
+
 local function Choose(key)
     picker.selected = key
     if key == "custom" then
         -- The settings as they are, open beside the picker to be changed.
         FN:OpenToSettings()
         if FN.OpenSettingsSection then FN:OpenSettingsSection("nearby") end
+        PaintChoices()
     else
         local values = StyleValues(key)
         for _, k in ipairs(MARKER_KEYS) do FN.db[k] = values[k] end
         if FN.Restyle then FN:Restyle() end
         FN:RefreshOptions()
     end
-    PaintChoices()
 end
 
 local function BuildPicker()
@@ -7149,7 +7154,6 @@ local function BuildPicker()
     about:SetPoint("TOP", 0, -32)
 
     picker.choices = {}
-    local node = SampleNode()
     local left = -(3 * CHOICE_W + 2 * 12) / 2
     for i, style in ipairs(STYLES) do
         local choice = CreateFrame("Button", nil, picker)
@@ -7167,7 +7171,7 @@ local function BuildPicker()
         local glow = choice:CreateTexture(nil, "HIGHLIGHT")
         glow:SetAllPoints(ground)
         glow:SetColorTexture(1, 1, 1, 0.08)
-        choice.sample = FN:NewMarkerSample(map, node)
+        choice.sample = FN:NewMarkerSample(map)
         choice.label = Label(choice, "GameFontNormal", style[2])
         choice.label:SetPoint("TOP", map, "BOTTOM", 0, -6)
         choice:SetScript("OnClick", function() Choose(choice.key) end)

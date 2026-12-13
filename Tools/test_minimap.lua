@@ -32,17 +32,18 @@ function frame:SetParent(p) self.parent = p end
 function frame:GetFrameLevel() return 1 end
 function frame:CreateTexture() return setmetatable({}, frame) end
 frame.CreateMaskTexture = frame.CreateTexture
-function frame:SetScript(name, fn)
-    self[name] = fn
-    if name == "OnEvent" then driver = self end
+function frame:SetScript(name, fn) self[name] = fn end
+function frame:RegisterEvent(event)
+    if event == "PLAYER_LOGIN" then driver = self end
 end
 for _, name in ipairs({ "ClearAllPoints", "SetPoint", "SetAllPoints", "EnableMouse", "SetScale",
-    "RegisterEvent", "UnregisterEvent", "SetFrameLevel", "SetTexCoord", "SetVertexColor",
+    "UnregisterEvent", "SetFrameLevel", "SetTexCoord", "SetVertexColor",
     "AddMaskTexture", "RemoveMaskTexture" }) do
     frame[name] = function() end
 end
-function CreateFrame(_, _, parent)
+function CreateFrame(_, name, parent)
     local f = setmetatable({ parent = parent }, frame)
+    if name then _G[name] = f end
     frames[#frames + 1] = f
     return f
 end
@@ -51,7 +52,10 @@ Minimap = CreateFrame()
 Minimap:SetSize(200, 200)
 
 local FN = {
-    nodes = { { key = "copper_vein", kind = "ore", icon = "Ore\\copper", skill = 1 } },
+    nodes = {
+        { key = "copper_vein", kind = "ore", icon = "Ore\\copper", skill = 1 },
+        { key = "peacebloom", kind = "herb", icon = "Herb\\peacebloom", skill = 1 },
+    },
     points = { copper_vein = { [1438] = { 0.5, 0.5 } } },
     SetupButtons = function() end,
     TipCfg = function() return { on = false } end,
@@ -146,3 +150,33 @@ driver:OnUpdate(0)
 assert(pin.parent == layer)
 expect("icon") -- the recycled pin no longer needs a marker
 print("Minimap checks passed")
+
+-- /fn style stays alive between openings, even when the settings panel was never built.
+for _, name in ipairs({ "SetFrameStrata", "SetToplevel", "SetClampedToScreen", "SetMovable",
+    "RegisterForDrag", "SetText", "SetColorTexture", "SetWidth", "SetHeight", "SetJustifyH",
+    "SetDrawLayer", "SetTextColor", "SetNormalFontObject", "SetHighlightFontObject", "HookScript", "Raise" }) do
+    frame[name] = function() end
+end
+frame.GetFontString, frame.CreateFontString = frame.CreateTexture, frame.CreateTexture
+UISpecialFrames, tinsert = {}, table.insert
+assert(loadfile("Options.lua"))("ForeverNodes", FN)
+local profession
+function FN:GetSkillInfo(kind)
+    if kind == profession then return { rank = 1, effective = 1 } end
+end
+db.circleOn, db.dotOn = false, false
+FN:ShowStylePicker()
+local picker = ForeverNodesStylePicker
+local custom = picker.choices[3].sample
+assert(custom.icon.texture == FN.byKey.peacebloom.icon)
+picker:Hide()
+profession = "ore"
+driver:OnEvent("SKILL_LINES_CHANGED")
+FN:ShowStylePicker()
+assert(custom.icon.texture == FN.byKey.copper_vein.icon, "reopen after learning Mining")
+for _, choice in ipairs(picker.choices) do assert(choice.sample.node == FN.byKey.copper_vein) end
+profession = nil
+driver:OnEvent("SKILL_LINES_CHANGED")
+assert(custom.icon.texture == FN.byKey.peacebloom.icon, "unlearn Mining with picker open")
+for _, choice in ipairs(picker.choices) do assert(choice.sample.node == FN.byKey.peacebloom) end
+print("Style picker profession checks passed")
