@@ -5,13 +5,13 @@ local HBD = LibStub("HereBeDragons-2.0")
 local floor = math.floor
 
 -- Distance (yards) at which the game's own Find Herbs / Find Minerals dots
--- appear on the minimap. Inside it the node picture becomes a plain circle.
+-- appear on the minimap. Inside it a marker can replace the node picture.
 -- Measured in Forever: the dot appears between 189 and 190 yards.
 FN.DEFAULT_RANGE = 190
 
 local SHOW_RADIUS = 400 -- wider than the largest minimap view, corners and draw range included
 local CELL = 400        -- spatial grid cell size in yards (must be >= SHOW_RADIUS)
-local REAPPEAR = 3      -- extra yards before a circle turns back into a picture, so it does not flicker at the edge
+local REAPPEAR = 3      -- extra yards before a marker turns back into a picture, so it does not flicker at the edge
 
 local MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\Icons\\"
 FN.MEDIA = MEDIA
@@ -354,6 +354,12 @@ local function Showable(node)
     return true
 end
 
+-- Each border can stand alone. The Dot slider also goes all the way down to zero.
+local function HasMarker(s)
+    return (s.circleOn and s.circleWidth > 0) or (s.circleEdgeOn and s.circleEdgeWidth > 0)
+        or (s.dotOn and s.dotSize > 0) or (s.dotEdgeOn and s.dotEdgeWidth > 0)
+end
+
 -- The in-range marker, drawn on `f` (a pin, or the settings' preview), which holds the
 -- textures halo (circle), inner (the circle's border), mark (dot) and edge (the dot's
 -- border). `color` is the profession's color, `nodeColor` the node type's and `skillColor`
@@ -361,6 +367,8 @@ end
 -- marker settings to draw (the saved ones when left out; the style picker passes its own).
 function FN:DrawMarker(f, color, s, nodeColor, skillColor)
     local db = s or db
+    f.bg:Hide()
+    f.icon:Hide()
     local whole = 1
     local function Grow(d) if d > whole then whole = d end end
     -- "node": the node type's own color (`nodeColor`, falling back to the profession's).
@@ -412,16 +420,6 @@ function FN:MarkerTextures(f)
     for _, t in ipairs({ f.inner, f.halo, f.mark, f.edge }) do t:SetPoint("CENTER") end
 end
 
--- For the previews: the game's own gold node dot, at its size on the minimap, under the marker
--- (the game always draws it beneath ours).
-FN.GOLD_DOT_SIZE = 10
-function FN:MarkerGoldDot(f)
-    f.goldDot = f:CreateTexture(nil, "BACKGROUND")
-    f.goldDot:SetTexture(FN.MEDIA .. "gold_dot")
-    f.goldDot:SetSize(FN.GOLD_DOT_SIZE, FN.GOLD_DOT_SIZE)
-    f.goldDot:SetPoint("CENTER")
-end
-
 -- Pin frames (shared by minimap and world map) -------------------------------
 
 local pool = {}
@@ -471,19 +469,20 @@ local function StyleDot(pin, size, border, colorMode)
     pin:SetSize(hit, hit)
 end
 
-
-
--- Applies the current look: picture (plain or round), in-range circle, or world map dot.
+-- Applies the current look: picture (plain or round), in-range marker, or world map dot.
 local function StylePin(pin)
     local node = pin.node
-    local color = db.colors[node.kind]
-    if pin.near then
-        pin.bg:Hide()
-        pin.icon:Hide()
+    if pin.near and HasMarker(db) then
         local skillColor
-        local skill = node.skill and node.skill > 0 and EffectiveSkill(node.kind)
-        if skill then local r, g, b = FN:DifficultyColor(skill, node.skill); skillColor = { r, g, b } end
-        FN:DrawMarker(pin, color, nil, FN:NodeColor(node), skillColor)
+        if node.skill and node.skill > 0 and (db.circleColorMode == "difficulty" or db.dotColorMode == "difficulty"
+            or db.circleEdgeColorMode == "difficulty" or db.dotEdgeColorMode == "difficulty") then
+            local skill = EffectiveSkill(node.kind)
+            if skill then
+                local r, g, b = FN:DifficultyColor(skill, node.skill)
+                skillColor = { r, g, b }
+            end
+        end
+        FN:DrawMarker(pin, db.colors[node.kind], nil, FN:NodeColor(node), skillColor)
         return
     end
     local iconSize
@@ -536,31 +535,59 @@ local function StylePin(pin)
     end
 end
 
--- `where` is "minimap" or "world": each map has its own picture settings.
-local function AcquirePin(node, where)
-    local pin = table.remove(pool)
-    if not pin then
-        pin = CreateFrame("Frame", nil, UIParent)
-        -- Purely visual: hovering and clicking go straight through to the minimap / map.
-        pin:EnableMouse(false)
+local function NewPin(parent)
+    local pin = CreateFrame("Frame", nil, parent)
+    -- Purely visual: hovering and clicking go straight through to the minimap / map.
+    pin:EnableMouse(false)
 
-        pin.bg = pin:CreateTexture(nil, "BACKGROUND")
-        pin.bg:SetAllPoints()
-        pin.bg:SetTexture(DISC)
-        pin.bg:SetVertexColor(0.05, 0.05, 0.05, 0.9)
+    pin.bg = pin:CreateTexture(nil, "BACKGROUND")
+    pin.bg:SetAllPoints()
+    pin.bg:SetTexture(DISC)
+    pin.bg:SetVertexColor(0.05, 0.05, 0.05, 0.9)
 
-        pin.icon = pin:CreateTexture(nil, "ARTWORK")
-        pin.icon:SetAllPoints()
+    pin.icon = pin:CreateTexture(nil, "ARTWORK")
+    pin.icon:SetAllPoints()
 
-        pin.mask = pin:CreateMaskTexture()
-        pin.mask:SetAllPoints(pin.icon)
-        pin.mask:SetTexture(DISC, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    pin.mask = pin:CreateMaskTexture()
+    pin.mask:SetAllPoints(pin.icon)
+    pin.mask:SetTexture(DISC, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
 
-        FN:MarkerTextures(pin) -- the in-range marker
+    FN:MarkerTextures(pin) -- the in-range marker
+    return pin
+end
+
+-- For the previews: the game's own gold node dot, at its size on the minimap, under the marker
+-- (the game always draws it beneath ours).
+FN.GOLD_DOT_SIZE = 10
+function FN:NewMarkerSample(parent, node)
+    local f = NewPin(parent)
+    f:SetPoint("CENTER")
+    f.node, f.where = node, "minimap"
+    f.goldDot = f:CreateTexture(nil, "BACKGROUND")
+    f.goldDot:SetTexture(FN.MEDIA .. "gold_dot")
+    f.goldDot:SetSize(FN.GOLD_DOT_SIZE, FN.GOLD_DOT_SIZE)
+    f.goldDot:SetPoint("CENTER")
+    return f
+end
+
+-- Both previews use the minimap picture settings when all the marker parts are off.
+-- The settings preview cycles through colors. The style picker uses the sample node's.
+function FN:DrawMarkerSample(f, settings, color)
+    if HasMarker(settings or db) then
+        f.goldDot:Show()
+        FN:DrawMarker(f, color or db.colors[f.node.kind], settings, color or FN:NodeColor(f.node), color)
+    else
+        f.goldDot:Hide()
+        StylePin(f)
     end
+end
+
+-- `where` is "minimap" or "world": each map has its own picture settings.
+local function AcquirePin(node, where, near)
+    local pin = table.remove(pool) or NewPin(UIParent)
     pin.node = node
     pin.where = where
-    pin.near = false
+    pin.near = near or false
     pin.dynSize, pin.dynMul, pin.dynDot, pin.dynBoost = nil, nil, nil, 1 -- dynamic mode: set once the map shows the pin
     -- World map icons can show a tooltip: hover only, clicks still reach the map.
     -- Minimap icons never take the mouse.
@@ -590,8 +617,9 @@ end
 
 local function SetNear(pin, near)
     if pin.near ~= near then
+        -- Keep the distance state even with markers off, so Restyle can switch them on in place.
         pin.near = near
-        StylePin(pin)
+        if HasMarker(db) then StylePin(pin) end
     end
 end
 
@@ -657,6 +685,14 @@ end
 -- Minimap placement ------------------------------------------------------------
 -- Minimap icons are placed here rather than by the pin library, whose cut-off is
 -- fixed at 90% of the radius and which only knows the shape minimap addons report.
+
+-- OpenMap - MiniMap fades the terrain and keeps other addons' children of Minimap
+-- visible. Give it one stable child to find at login, before any pins are added.
+-- The pins themselves can then move between maps without carrying that fade setting.
+local minimapLayer = CreateFrame("Frame", nil, Minimap)
+minimapLayer:SetPoint("CENTER")
+minimapLayer:SetSize(1, 1)
+minimapLayer:EnableMouse(false)
 
 -- The minimap's shape. Minimap addons may report it with GetMinimapShape(); many
 -- (EllesmereUI among them) only swap the minimap's mask, so the mask is watched too.
@@ -856,7 +892,7 @@ local function UpdateMinimap()
     local back2 = (range + REAPPEAR) * (range + REAPPEAR)
     local show2 = SHOW_RADIUS * SHOW_RADIUS
 
-    -- Drop icons that fell out of view; swap picture <-> circle at the tracking range.
+    -- Drop icons that fell out of view; swap picture <-> marker at the tracking range.
     for point, pin in pairs(active) do
         local keep = false
         if on and point.inst == inst then
@@ -886,11 +922,10 @@ local function UpdateMinimap()
                         local dx, dy = point.x - px, point.y - py
                         local d2 = dx * dx + dy * dy
                         if d2 < show2 then
-                            local pin = AcquirePin(point.node, "minimap")
-                            pin:SetParent(Minimap)
+                            local pin = AcquirePin(point.node, "minimap", d2 < hide2)
+                            pin:SetParent(minimapLayer)
                             pin:SetFrameLevel(Minimap:GetFrameLevel() + 5)
                             pin:Hide() -- placed (and shown, if inside the draw range) next frame
-                            SetNear(pin, d2 < hide2)
                             active[point] = pin
                             placeDirty = true
                         end
