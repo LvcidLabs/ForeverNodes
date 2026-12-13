@@ -537,9 +537,17 @@ for key, ids in pairs(GATHER_IDS) do
 end
 FN.gatherKeyByID = gatherKeyByID
 
+-- Known objects without a node in Data.lua. A recent tooltip may belong to a
+-- creature next to the node, so use the object's own name when creating its entry.
+local GATHER_NAMES = {
+    hyjal_silphium = "Hyjal Silphium",
+    indurium_mineral_vein = "Indurium Mineral Vein",
+    hakkari_thorium_vein = "Hakkari Thorium Vein",
+}
+
 -- The gathering spell (any rank) -> "herb" or "ore", by its name, as ranks differ.
 local function GatherKind(spellID)
-    if not spellID or IsSecret(spellID) or not (C_Spell and C_Spell.GetSpellName) then return nil end
+    if IsSecret(spellID) or not spellID or not (C_Spell and C_Spell.GetSpellName) then return nil end
     local name = C_Spell.GetSpellName(spellID)
     if not name then return nil end
     if name == C_Spell.GetSpellName(2366) then return "herb" end -- Herb Gathering
@@ -584,9 +592,15 @@ local function LootObject()
     return nil, other
 end
 
-local gather -- the gather in progress: { kind, at, x, y, mapID, name, id }
+local gather -- the gather in progress, including its spellcast GUID when available
 
-local function StartGather(kind)
+local function SameCast(castGUID, spellID)
+    if not gather or GetTime() - gather.at >= GATHER_WINDOW then return false end
+    if castGUID and gather.castGUID then return castGUID == gather.castGUID end
+    return GatherKind(spellID) == gather.kind
+end
+
+local function StartGather(kind, castGUID, succeeded)
     local x, y, mapID = HBD:GetPlayerZonePosition()
     if not (x and y and mapID) then
         Debug("gather not recorded: the game gave no map position here")
@@ -600,7 +614,8 @@ local function StartGather(kind)
     if not name and hoveredName and hoveredAt and GetTime() - hoveredAt < 10 then
         name, fromTooltip = hoveredName, true
     end
-    gather = { kind = kind, at = GetTime(), x = x, y = y, mapID = mapID, name = name, id = id,
+    gather = { kind = kind, castGUID = castGUID, succeeded = succeeded, at = GetTime(),
+        x = x, y = y, mapID = mapID, name = name, id = id,
         fromTooltip = fromTooltip, combat = InCombatLockdown and InCombatLockdown() or false }
     Debug(("%s gather seen%s"):format(kind, name and (": " .. name) or ""))
 end
@@ -612,30 +627,31 @@ local function FinishGather()
         Debug("loot came from something else than the node: not recorded")
         return -- (the node's own may still come)
     end
-    gather = nil
+    -- If loot arrived first, consume this cast's later success without starting a second gather.
+    if g.succeeded then gather = nil else g.looted = true end
     local id = looted or g.id
     local key = (id and gatherKeyByID[id]) or GatherKeyForName(g.name, g.kind)
+    local name = not g.fromTooltip and g.name or nil
     if not key then
-        -- A herb or ore the list does not have: a new type, named from the game if possible. Never
-        -- from a tooltip's name (it may not be the node's, like a spider's beside it, or a settings
-        -- button's "Default color"): without the node's own name or ID it is not recorded.
-        local name = not g.fromTooltip and g.name or nil
+        -- Without the node's own name or ID there is no reliable way to add a new type.
         if not (id or name) then
             Debug("gather not recorded: could not tell which node it was" .. (g.combat and " (in combat)" or ""))
             return
         end
         key = id and ("gather_" .. id) or ("gather_" .. name:lower():gsub("[^%a%d]+", "_"))
         if FN.byKey[key] and FN.byKey[key].kind ~= g.kind then return end
-        g.name = name
     end
-    RecordSpot(key, g.name, id, g.kind, g.x, g.y, g.mapID)
+    RecordSpot(key, name or GATHER_NAMES[key], id, g.kind, g.x, g.y, g.mapID)
 end
 
 local gatherEvents = CreateFrame("Frame")
-gatherEvents:RegisterEvent("UNIT_SPELLCAST_START")
-gatherEvents:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+gatherEvents:RegisterUnitEvent("UNIT_SPELLCAST_START", "player")
+gatherEvents:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+gatherEvents:RegisterUnitEvent("UNIT_SPELLCAST_INTERRUPTED", "player")
+gatherEvents:RegisterUnitEvent("UNIT_SPELLCAST_FAILED", "player")
+gatherEvents:RegisterUnitEvent("UNIT_SPELLCAST_FAILED_QUIET", "player")
 gatherEvents:RegisterEvent("LOOT_READY")
-gatherEvents:SetScript("OnEvent", function(_, event, unit, _, spellID)
+gatherEvents:SetScript("OnEvent", function(_, event, _, castGUID, spellID)
     local db = FN.db
     if not db then return end
     -- Herbs and ore each have their own "record" setting.
@@ -643,12 +659,26 @@ gatherEvents:SetScript("OnEvent", function(_, event, unit, _, spellID)
         return (kind == "herb" and db.recordHerb) or (kind == "ore" and db.recordOre) or false
     end
     if event == "LOOT_READY" then
-        if gather and GetTime() - gather.at < GATHER_WINDOW and Records(gather.kind) then FinishGather() end
+        if gather and not gather.looted and GetTime() - gather.at < GATHER_WINDOW and Records(gather.kind) then
+            FinishGather()
+        end
         return
     end
-    if unit ~= "player" then return end
+    if IsSecret(castGUID) then castGUID = nil end
+    local succeeded = event == "UNIT_SPELLCAST_SUCCEEDED"
+    if not succeeded and event ~= "UNIT_SPELLCAST_START" then
+        -- A failed attempt must not claim the next chest as a herb or vein.
+        if SameCast(castGUID, spellID) then gather = nil end
+        return
+    end
+    if succeeded and SameCast(castGUID, spellID) then
+        -- Keep the start's target and position until the loot arrives.
+        if gather.looted then gather = nil else gather.succeeded = true end
+        return
+    end
     local kind = GatherKind(spellID)
-    if not kind or not Records(kind) then return end
-    -- The cast's start is when the node is still targeted; its success confirms it.
-    if event == "UNIT_SPELLCAST_START" or not gather then StartGather(kind) end
+    if not kind then return end
+    -- A new attempt replaces any unfinished one, even if its position is unavailable.
+    gather = nil
+    if Records(kind) then StartGather(kind, castGUID, succeeded) end
 end)
