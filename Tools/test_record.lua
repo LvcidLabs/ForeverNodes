@@ -1,6 +1,7 @@
 -- From the addon directory: lua Tools/test_record.lua (Lua 5.1).
 -- Drive Record.lua with the game's spellcast and loot events, without a WoW client.
 local now, x, source, target, tooltip = 100, 0.1
+local targetName = "Copper Vein"
 local hidden = {}
 function issecretvalue(value) return value == hidden end
 local HBD = {}
@@ -10,7 +11,7 @@ function GetTime() return now end
 function GetNumLootItems() return 1 end
 function GetLootSourceInfo() return source end
 function UnitGUID() return target end
-function UnitName() return "Copper Vein" end
+function UnitName() return targetName end
 function strsplit(sep, text)
     local parts = {}
     for part in text:gmatch("[^-]+") do parts[#parts + 1] = part end
@@ -20,6 +21,9 @@ local spells = { [2575] = "Mining", [2366] = "Herb Gathering" }
 C_Spell = { GetSpellName = function(id) return spells[id] end }
 local readTooltip
 C_Timer = { NewTicker = function(_, fn) readTooltip = fn end }
+local objectTip
+Enum = { TooltipDataType = { Object = 4 } }
+TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) objectTip = fn end }
 GameTooltip = { IsShown = function() return true end }
 GameTooltipTextLeft1 = { GetText = function() return tooltip end }
 
@@ -101,6 +105,57 @@ cast("SUCCEEDED", "thorium")
 loot(object(180215))
 local node = db.recordedNodes.hakkari_thorium_vein
 assert(node and node.id == 180215 and node.name == "Hakkari Thorium Vein", "saved a creature's name")
+
+-- Learn the game's localized name on a repeat visit, even at the exact same spot.
+-- Preserve the node object, saved points and the player's unticked selection.
+local key = "hakkari_thorium_vein"
+local original, points = FN.byKey[key], db.recordedPoints[key][9999]
+FN.enabled[key] = nil
+local refreshed = 0
+function FN:RefreshOptions() refreshed = refreshed + 1 end
+target, targetName = object(180215), "Hakkari-Thoriumader"
+cast("START", "repeat")
+loot(target)
+assert(node.name == targetName and original.name == targetName, "lost the localized target name")
+assert(FN.byKey[key] == original and not FN.enabled[key] and refreshed == 1)
+assert(db.recordedPoints[key][9999] == points and #points == 2)
+
+-- A different target cannot supply the name. A GUID lookup can, when supported.
+function UnitNameFromGUID(guid)
+    if guid == object(19903) then return "Индарилиевая жила" end
+    error("unavailable")
+end
+cast("START", "other")
+loot(object(19903))
+assert(db.recordedNodes.indurium_mineral_vein.name == "Индарилиевая жила")
+
+-- Only an identified object tooltip can name a new type. A later unverified
+-- tooltip cannot rename that type or redirect its next spot to another vein.
+target = nil
+objectTip(GameTooltip, { id = 654624, lines = { { leftText = "海加尔草" } } })
+cast("START", "plant", 2366)
+loot(object(654624))
+assert(db.recordedNodes.hyjal_silphium.name == "海加尔草")
+UnitNameFromGUID = nil
+now = now + 20
+local wrong = { id = 654624, lines = { { leftText = "Other tooltip" } } }
+objectTip({}, wrong)
+function GameTooltip:GetPrimaryTooltipData() return {} end
+objectTip(GameTooltip, wrong)
+GameTooltip.GetPrimaryTooltipData = nil
+objectTip(GameTooltip, hidden)
+objectTip(GameTooltip, { id = 654624, lines = { hidden } })
+cast("START", "plant again", 2366)
+loot(object(654624))
+assert(db.recordedNodes.hyjal_silphium.name == "海加尔草")
+target, targetName = object(999991), "Échantillon"
+cast("START", "new")
+loot(target)
+target, tooltip, x = nil, "Copper Vein", 0.4
+readTooltip()
+cast("START", "again")
+loot(object(999991))
+assert(db.recordedNodes.gather_999991.name == "Échantillon" and #db.recordedPoints.gather_999991[9999] == 4)
 
 -- A known name alone can still identify a node. The same fallback must not create one.
 tooltip = "Iron Deposit"
