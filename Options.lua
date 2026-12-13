@@ -3334,6 +3334,15 @@ local function StackSections(column, sections, lastColumn)
     return math.max(1, -y)
 end
 
+-- The Nearby preview and /fn style show a node from the first gathering profession the character has.
+local SAMPLE_NODE = { herb = "peacebloom", ore = "copper_vein", fish = "sagefish_school" }
+local function SampleNode()
+    for _, kind in ipairs(FN.kinds) do
+        if FN:GetSkill(kind) then return FN.byKey[SAMPLE_NODE[kind]] end
+    end
+    return FN.byKey[SAMPLE_NODE.herb]
+end
+
 local function BuildSettingsPage(columnA, columnB)
     local db = FN.db
     -- Look & Feel's spacing, built on one unit (LOOK_PAD): a gold title sits that far from the
@@ -4756,7 +4765,7 @@ local function BuildSettingsPage(columnA, columnB)
     local yards = Label(page, nil, "yds")
     yards:SetPoint("LEFT", range, "RIGHT", 6, 0)
     local hint = Label(page, "GameFontDisableSmall",
-        "Within this range a node's minimap icon turns into the nearby marker. "
+        "Enabled Nearby markers replace minimap icons within this range. "
         .. "The game itself shows nodes from about 185-190 yds.")
     hint:SetJustifyH("CENTER")
     if hint.SetWordWrap then hint:SetWordWrap(true) end
@@ -4855,10 +4864,8 @@ local function BuildSettingsPage(columnA, columnB)
         box.key = key
         return box
     end
-    -- One node type per profession, standing in for "node type" colors in the chip and sample.
-    local SAMPLE_NODE = { herb = "peacebloom", ore = "copper_vein", fish = "sagefish_school" }
     local function SampleNodeColor(kind)
-        return FN:NodeColor({ key = SAMPLE_NODE[kind], kind = kind })
+        return FN:NodeColor(FN.byKey[SAMPLE_NODE[kind]])
     end
     -- Color: "Linked to Profession", "Linked to Node type" or "Custom", and a chip of the color in use beside it
     -- (the profession's, or the custom one to click and change).
@@ -4929,10 +4936,7 @@ local function BuildSettingsPage(columnA, columnB)
     previewMap:SetTexture(FN.MEDIA .. "preview_map")
     previewMap:SetAllPoints()
     Outline(preview, previewMap, 0, 0, 0, 1)
-    local sample = CreateFrame("Frame", nil, preview)
-    sample:SetPoint("CENTER")
-    FN:MarkerTextures(sample)
-    FN:MarkerGoldDot(sample) -- the game's own node dot, under the marker
+    local sample = FN:NewMarkerSample(preview, SampleNode())
     -- Each profession's color holds a moment, then blends into the next.
     local HOLD, BLEND = 1.2, 0.4
     local cycleAt, cycleIndex = 0, 1
@@ -4956,6 +4960,7 @@ local function BuildSettingsPage(columnA, columnB)
         for i = 1, 3 do previewColor[i] = a[i] + (b[i] - a[i]) * t end
     end
     preview:SetScript("OnUpdate", function(_, elapsed)
+        if sample.icon:IsShown() then return end -- a regular icon has no colors to cycle
         local wasBlending = cycleAt > HOLD
         cycleAt = cycleAt + elapsed
         if cycleAt >= HOLD + BLEND then
@@ -4968,7 +4973,7 @@ local function BuildSettingsPage(columnA, columnB)
     end)
     function FN:MarkerPreview()
         CycleColor()
-        FN:DrawMarker(sample, previewColor, nil, previewColor, previewColor)
+        FN:DrawMarkerSample(sample, nil, previewColor)
         local room = (preview:GetWidth() or 72) - 8
         local whole = math.max(sample:GetWidth(), 1)
         sample:SetScale(math.max(math.min(PREVIEW_ZOOM, room / whole), 0.5))
@@ -5014,8 +5019,7 @@ local function BuildSettingsPage(columnA, columnB)
     -- Its own darker strip, so it reads as apart from the settings (1px in, for the borders).
     local previewBg = ToneTexture(look.pin:CreateTexture(nil, "BACKGROUND"), "strip")
     local about = Label(look.pin, "GameFontDisableSmall",
-        "Within range, a node's minimap icon fades and this marker shows instead, so the game's own "
-        .. "node dot stays easy to see.")
+        "This marker replaces the minimap icon for nearby nodes. Turn off all four parts to keep the icon.")
     about:SetJustifyH("LEFT")
     about:SetJustifyV("TOP")
     if about.SetWordWrap then about:SetWordWrap(true) end
@@ -7053,24 +7057,9 @@ local PREVIEW = 76    -- each choice's sample of map
 local CHOICE_W = 92
 local STYLES = { { "circle", "Circle" }, { "dot", "Dot" }, { "custom", "Custom mix" } }
 
--- The colors the samples are drawn in: the first profession the character has, its color and
--- one of its node types' (for the Node type color).
-local SAMPLE_NODE = { herb = "peacebloom", ore = "copper_vein", fish = "sagefish_school" }
-local function SampleColors()
-    local kind = FN.kinds[1]
-    for _, k in ipairs(FN.kinds) do
-        if FN:GetSkill(k) then
-            kind = k
-            break
-        end
-    end
-    return FN.db.colors[kind], FN:NodeColor({ key = SAMPLE_NODE[kind], kind = kind })
-end
-
 local function DrawSample(choice)
     local values = choice.key ~= "custom" and StyleValues(choice.key) or nil
-    local color, nodeColor = SampleColors()
-    FN:DrawMarker(choice.sample, color, values, nodeColor)
+    FN:DrawMarkerSample(choice.sample, values)
     local room = PREVIEW - 8
     local whole = math.max(choice.sample:GetWidth(), 1)
     choice.sample:SetScale(math.max(math.min(2, room / whole), 0.5))
@@ -7160,6 +7149,7 @@ local function BuildPicker()
     about:SetPoint("TOP", 0, -32)
 
     picker.choices = {}
+    local node = SampleNode()
     local left = -(3 * CHOICE_W + 2 * 12) / 2
     for i, style in ipairs(STYLES) do
         local choice = CreateFrame("Button", nil, picker)
@@ -7177,10 +7167,7 @@ local function BuildPicker()
         local glow = choice:CreateTexture(nil, "HIGHLIGHT")
         glow:SetAllPoints(ground)
         glow:SetColorTexture(1, 1, 1, 0.08)
-        choice.sample = CreateFrame("Frame", nil, map)
-        choice.sample:SetPoint("CENTER")
-        FN:MarkerTextures(choice.sample)
-        FN:MarkerGoldDot(choice.sample)
+        choice.sample = FN:NewMarkerSample(map, node)
         choice.label = Label(choice, "GameFontNormal", style[2])
         choice.label:SetPoint("TOP", map, "BOTTOM", 0, -6)
         choice:SetScript("OnClick", function() Choose(choice.key) end)
